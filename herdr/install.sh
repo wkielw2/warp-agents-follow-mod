@@ -5,7 +5,7 @@ set -euo pipefail
 
 readonly MOD_NAME="agentes-claude"
 # main.js va después de sus módulos e imágenes: Herdr recarga al guardar cada archivo.
-readonly MOD_FILES=(animales.js model.js reader.js main.js mod.json)
+readonly MOD_FILES=(animales.js huerto.js model.js reader.js main.js mod.json)
 readonly ASSETS_DIR="animales3d"
 readonly SCENERY_DIR="granja3d"
 readonly TITLE_PATTERN='"title"[[:space:]]*:[[:space:]]*"Agentes"'

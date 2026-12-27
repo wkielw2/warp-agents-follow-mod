@@ -280,6 +280,38 @@ def house_picture(path, night, width=640):
           "door", share(Vector((DOOR[0] + 0.35, DOOR[1], 0))), "side", round(lib.BED_PICTURE / scale, 3), flush=True)
 
 
+def huerto(night, stage):
+    """A plot of the garden: tilled soil with room for whoever works it on the left, and on the right
+    the carrot, from seeds (1) to ripe (4)."""
+    # At night the ripe carrots keep a little light of their own, or they read as brown.
+    glow = 0.3 if night else 0
+    soil, ridge, wood = "#7a4f2e", "#8f5f38", "#a9743f"
+    items = [box(HOME, (0, 0.0, 0.05), (3.6, 2.5, 0.1), soil) ]
+    for d in (-0.85, -0.28, 0.28, 0.85):
+        items.append(rod([HOME(-1.65, d, 0.11), HOME(1.65, d, 0.11)], 0.11, ridge))
+    for d in (-1.32, 1.32):
+        items.append(box(HOME, (0, d, 0.09), (3.84, 0.14, 0.18), wood))
+    for x in (-1.85, 1.85):
+        items.append(box(HOME, (x, 0, 0.09), (0.14, 2.5, 0.18), wood))
+    cx = 0.75
+    if stage == 1:
+        items += [oval(HOME, (cx + dx, dd, 0.22), (0.09, 0.09, 0.07), "#f3d676")
+                  for dx, dd in ((-0.45, -0.2), (-0.1, 0.15), (0.3, -0.1), (0.6, 0.25))]
+    leaf = "#4f9a3a"
+    if stage >= 2:
+        reach = {2: 0.35, 3: 0.75, 4: 1.0}[stage]
+        for dx in (-0.55, -0.18, 0.18, 0.55):
+            tall = reach * (1.0 if stage < 4 else 0.85)
+            items.append(rod([HOME(cx + dx, 0, 0.15), HOME(cx + dx * 1.15, -0.02, 0.15 + 0.95 * tall)], 0.07 * reach + 0.02, leaf))
+            items.append(rod([HOME(cx + dx, 0, 0.15), HOME(cx + dx - 0.2 * reach, 0.05, 0.15 + 0.72 * tall)], 0.05 * reach + 0.015, "#63b348"))
+    if stage == 3:
+        items.append(oval(HOME, (cx, -0.3, 0.2), (0.2, 0.2, 0.14), "#f08a24", emit=glow))
+    if stage == 4:
+        for dx in (-0.45, 0.05, 0.55):
+            items.append(oval(HOME, (cx + dx, -0.4, 0.3), (0.23, 0.23, 0.3), "#f08a24", emit=glow))
+    return items
+
+
 def bale(x, d, z, yaw, seed):
     place = Place(x, d, z, yaw)
     items = [box(place, (0, 0, 0.27), (1.0, 0.62, 0.54), STRAW, bevel=0.13, rough=0.95)]
@@ -670,6 +702,10 @@ def render_all(folder, only=None):
                     # Its pile of earth goes on the side away from the digger: one picture for each way it faces.
                     lib.write_pixels(path("agujero-izq"), lib.read_pixels(path(name))[:, ::-1, :])
                 print("prop", name, suffix, flush=True)
+        if wanted("huerto"):
+            for stage in range(5):
+                fitted(huerto(night, stage), os.path.join(folder, f"huerto-{stage}-{'noche' if night else 'dia'}.png"),
+                       240, 96)
         if wanted("casa"):
             house_picture(path("casa"), night)
         if wanted("abrevadero"):

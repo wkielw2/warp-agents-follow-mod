@@ -723,6 +723,14 @@ const unansweredTools = entries => {
   return blocks.filter(block => block.type === 'tool_use' && !answered.has(block.id))
 }
 
+// Enough to tell a ripe crop, without keeping a long turn whole.
+const MAX_ACTION_IDS = 200
+
+// Only which actions there were, to count them: nothing of what they did.
+const actionIdsOf = entries => entries.flatMap(toolBlocksOf)
+  .filter(block => block.type === 'tool_use' && typeof block.id === 'string')
+  .map(block => block.id).slice(-MAX_ACTION_IDS)
+
 // `ps` refuses the whole list when one pid is out of range.
 const MAX_PID = 99999
 
@@ -755,6 +763,7 @@ export const parseMainTail = text => {
   return {
     hasSignal: last >= 0,
     isOpen,
+    actionIds: actionIdsOf(entries.slice(lastClosed + 1)),
     isToolPending: isOpen && pending.length > 0,
     lastTs: entries.map(entry => toMs(entry.timestamp)).findLast(ms => ms !== null) ?? null,
     // Not `lastTs`: notes written long after the turn would bring the farmer back.

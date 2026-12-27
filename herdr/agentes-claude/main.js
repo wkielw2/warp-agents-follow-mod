@@ -13,13 +13,15 @@ import {
   FLAT_STATIONS,
   FOOTING,
   HOUSE,
+  wayToBarn,
   wayToBed,
+  barnDoor,
   FRONT_FENCE,
   GLIDE_MS,
   HOLE_MS,
   LIST_WIDTH,
   capHoles,
-  farmerMotion,
+  farmerScale,
   FARMER_LOOKS,
   contextTotal,
   formatExact,
@@ -70,6 +72,7 @@ import {
   updateLife,
   workMotion,
 } from "./animales.js";
+import { doingOf, settled, stageOf, stepFarmer } from "./huerto.js";
 
 const MOD_NAME = "agentes-claude";
 const REFRESH_MS = 1000;
@@ -982,6 +985,9 @@ const silo = ({ x, y, width, height }, { total, scenery }) =>
 
 // Drawn flat on the ground, under everybody: the hole grows while it is dug and fades at the end.
 // Its heap of earth goes behind the dog, so there is a drawing for each side.
+const plotPicture = (plot, { index, stage, scenery }) =>
+  sceneImage(scenery.file(`huerto-${stage}`), plot).id(`farm-plot-${index}-${stage}`);
+
 const holePicture = ({ x, y, width, size, opacity, facing }, scenery) => {
   const mouth = facing === "left" ? HOLE.left : HOLE.right;
   const wide = width * (0.4 + 0.6 * size);
@@ -1055,7 +1061,7 @@ const paintingPicture = ({ easel, key, level }, scenery) => ({
     .id(`farm-product-${key}-${level}`),
 });
 
-const farmScene = (scene, { scenery, animals, overlays, signs, isGateOpen, copies, posts, holes, total, painting, piles, usageView }) => {
+const farmScene = (scene, { scenery, animals, overlays, signs, isGateOpen, copies, posts, holes, total, painting, piles, usageView, stages }) => {
   const stations = stationsOf(scene);
   const standing = [
     { ...scene.barn, item: "granero" },
@@ -1092,6 +1098,7 @@ const farmScene = (scene, { scenery, animals, overlays, signs, isGateOpen, copie
     .children([...stations, ...copies].filter(station => FLAT_STATIONS.has(station.item))
       .map(station => sceneImage(scenery.file(station.item), station)))
     .children(holes.map(hole => holePicture(hole, scenery)))
+    .children(scene.plots.map((plot, index) => plotPicture(plot, { index, stage: stages[index] ?? 0, scenery })))
     .child(sceneImage(scenery.file("casa"), scene.house))
     .children([...standing, ...perches, orchardTree, ...water, { ground: scene.barn.y + scene.barn.height * FOOTING.granero + 0.1, element: silo(scene.silo, { total, scenery }) },
       ...(painting ? [paintingPicture(painting, scenery)] : []),
@@ -1649,6 +1656,7 @@ export default class ClaudeAgents extends View {
     const drawing = farmScene(scene, {
       scenery, animals, overlays, signs: [...bones, ...signs], isGateOpen, copies, posts, holes, total,
       painting, piles, usageView: { usage, now, ...this.appleState(usage) },
+      stages: Object.fromEntries(farmers.map(({ plot, stage }) => [plot, stage])),
     });
     // Set at the very end: a render that Herdr cuts must not leave the animation stopped.
     const isStill = this.isPaused || this.hasFailed;
@@ -1856,64 +1864,51 @@ export default class ClaudeAgents extends View {
     return { agent, slot, context, isMoving, isResting: !motion, prop: motion?.prop ?? null, post: motion?.post ?? null };
   }
 
-  // Asleep, a farmer leaves its round, walks into the house and lies down in its bed; awake, it walks
-  // back to where it left it. Its own clock stops meanwhile, so the round goes on from that very spot.
-  // First seen asleep, it is in bed already.
-  tripOf(key, { isAsleep, scene, size, look, motionAt }) {
+  // Where a farmer is and what it does (see huerto.js): on its plot while its session works; when the
+  // turn ends it harvests, takes the crop to the barn and lies down in its bed. First seen asleep,
+  // it is in bed already.
+  farmerPlace(key, { isAsleep, isStill, scene, size, look, actionIds }) {
     const time = this.farmTime();
     const where = `${scene.width}x${scene.height}/${size}`;
-    const isNew = !this.naps.has(key);
-    const nap = this.naps.get(key) ?? { slept: 0, since: null, walked: 0, at: time, where };
-    this.naps.set(key, nap);
-    // A window of another size has its house and its rounds elsewhere.
-    const isMoved = nap.where !== where;
-    if (isMoved && nap.since !== null) {
-      nap.slept += time - nap.since;
-      nap.since = null;
-    }
-    if (isAsleep && nap.since === null) {
-      nap.since = time;
-      nap.walked = 0;
-    }
-    // A failed reading takes the clock back to the last one: nobody walks for that, nor afterwards.
-    const step = Math.max(0, time - nap.at) * HOUSE.speed / 1000;
-    Object.assign(nap, { at: Math.max(nap.at, time), where });
-    const clock = (nap.since ?? time) - nap.slept;
-    if (nap.since === null) return { clock, trip: null };
-    const left = motionAt(clock);
-    const cell = CELLS[size];
-    const way = wayToBed({ scene, size, look,
-      from: { x: left.x + cell.width / 2, y: left.y + cell.headroom + cell.image } });
-    nap.walked = isNew || isMoved ? way.length : Math.max(0, Math.min(way.length, nap.walked + (isAsleep ? step : -step)));
-    if (!isAsleep && nap.walked === 0) {
-      nap.slept += time - nap.since;
-      nap.since = null;
+    const nap = this.naps.get(key);
+    const barnWay = wayToBarn({ scene, size, look });
+    const bedWay = wayToBed({ scene, size, look, from: barnDoor(scene) });
+    const way = { toBarn: barnWay.length, toBed: bedWay.length };
+    // A window of another size has its garden, its barn and its house elsewhere. A failed reading
+    // takes the clock back to the last one: nothing moves for that, nor afterwards.
+    const isPlaced = nap && nap.where === where;
+    const from = isPlaced ? nap : settled({ ...way, isAsleep, worked: nap?.worked, seen: nap?.seen, spent: nap?.spent });
+    const state = isStill && isPlaced ? nap : stepFarmer(from,
+      { ...way, isAsleep, speed: HOUSE.speed, actionIds, dt: isPlaced ? Math.max(0, time - nap.at) : 0 });
+    this.naps.set(key, { ...state, at: Math.max(nap?.at ?? time, time), where });
 
-      return { clock, trip: null };
-    }
-    const point = way.at(way.length > 0 ? nap.walked / way.length : 1);
-    const isInBed = isAsleep && nap.walked === way.length;
+    const doing = doingOf(state, { ...way, isAsleep });
+    const isToBed = state.walked > way.toBarn;
+    const route = isToBed ? bedWay : barnWay;
+    const share = route.length > 0 ? (isToBed ? state.walked - way.toBarn : state.walked) / route.length : 0;
+    const point = route.at(Math.min(1, share));
+    const isForward = isAsleep || state.isCarrying;
+    const isWalking = doing === "walk" || doing === "carry";
+    const cell = CELLS[size];
+    const height = cell.headroom + cell.image;
+    const stand = {
+      x: point.x - cell.width / 2,
+      y: point.y - height,
+      ground: point.y,
+      scale: farmerScale(scene, size, point.y),
+      // At work it looks at its crop, to the right of where it stands.
+      facing: !isWalking || (point.dx > 0) === isForward ? "right" : "left",
+    };
     // In bed it is as wide as the house says, with its middle on the mattress.
     const side = scene.house.width * HOUSE.side;
-    const height = cell.headroom + cell.image;
+    const spot = doing === "bed"
+      ? { ...stand, y: point.y + side / 2 - SLEEP_SINK - height, scale: side / cell.image }
+      : stand;
 
-    return { clock, trip: {
-      isInBed,
-      // Where it stands there: what a way in or out of the farm starts from.
-      stand: { ...left, x: point.x - cell.width / 2, y: point.y - height, ground: point.y },
-      spot: {
-        ...left,
-        x: point.x - cell.width / 2,
-        y: isInBed ? point.y + side / 2 - SLEEP_SINK - height : point.y - height,
-        ground: point.y,
-        scale: isInBed ? side / cell.image : left.scale,
-        facing: (point.dx > 0) === isAsleep ? "right" : "left",
-        isWorking: false,
-      },
-    } };
+    return { doing, stand, spot, stage: stageOf(state) };
   }
 
-  // Walking between spots of the farm: there it hoes, or stands watching while agents work.
+  // On its plot it sows, waters and hoes, also while its agents work: only a pause stops it.
   farmerActor(farmer, { scene, size, palette, scenery }) {
     const key = agentKey(farmer);
     const isStill = this.isPaused || this.hasFailed;
@@ -1922,21 +1917,18 @@ export default class ClaudeAgents extends View {
     const look = this.looks.get(key) ?? FARMER_LOOKS[0];
     const number = FARMER_LOOKS.indexOf(look);
     const time = this.farmTime();
-    const motionAt = at => farmerMotion({ scene, size, time: at, slot: number });
-    const { clock, trip } = this.tripOf(key,
-      { isAsleep: farmer.isAsleep === true, scene, size, look: number, motionAt });
-    const motion = trip?.spot ?? motionAt(clock);
-    const isAsleep = trip?.isInBed === true && phase === "dentro";
+    const { doing, stand, spot, stage } = this.farmerPlace(key,
+      { isAsleep: farmer.isAsleep === true, isStill, scene, size, look: number, actionIds: farmer.actionIds });
+    const isAsleep = doing === "bed" && phase === "dentro";
     const isLeaving = phase === "saliendo";
     // In and out of the farm it walks: from and to the floor under its bed, not from the mattress.
-    const standing = trip?.stand ?? motion;
-    const origin = isLeaving ? this.spots.get(key) ?? standing : standing;
-    if (!isLeaving) this.spots.set(key, standing);
-    const moved = isTravelling ? travelSpot({ scene, size, habitat: "tierra", phase, share, origin }) : motion;
+    const origin = isLeaving ? this.spots.get(key) ?? stand : stand;
+    if (!isLeaving) this.spots.set(key, stand);
+    const moved = isTravelling ? travelSpot({ scene, size, habitat: "tierra", phase, share, origin }) : spot;
     const slot = isStill ? this.drawn.get(key) ?? moved : moved;
     if (!isStill) this.drawn.set(key, slot);
-    const atStop = !isTravelling && motion.isWorking;
-    const gait = isAsleep ? "sleep" : isStill || (atStop && farmer.isSupervising) ? "still" : atStop ? "work" : "walk";
+    const gait = isAsleep ? "sleep" : isTravelling ? "walk"
+      : isStill ? "still" : doing === "bed" ? "walk" : doing;
     const pose = gait === "still" || gait === "sleep" ? gait : "work";
     const anchor = [scene.width, scene.height, size, "farmer"].join("/");
     const context = {
@@ -1945,7 +1937,7 @@ export default class ClaudeAgents extends View {
       generation: this.generationOf(key, { anchor, time, x: slot.x, y: slot.y }),
       slot,
       // In bed it sorts by its mattress, not by the foot of its picture.
-      ground: trip && !isTravelling ? motion.ground : slot.y + CELLS[size].headroom + CELLS[size].image,
+      ground: isTravelling ? slot.y + CELLS[size].headroom + CELLS[size].image : stand.ground,
       inBed: isAsleep,
       motion: gait,
       picture: look,
@@ -1959,11 +1951,11 @@ export default class ClaudeAgents extends View {
       isStale: this.hasFailed,
       pose,
       sleep: isAsleep ? sleepMotion(isStill ? 0 : time, number) : null,
-      motionFrame: isTravelling || trip ? spriteFrame("walk", time, number) : motion.frame,
+      motionFrame: spriteFrame(gait, time, number),
       frame: 0,
     };
 
-    return { agent: farmer, context, isMoving: !isStill };
+    return { agent: farmer, context, isMoving: !isStill, plot: number, stage };
   }
 
   farmTitle(palette) {

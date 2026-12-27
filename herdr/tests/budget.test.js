@@ -42,13 +42,16 @@ test('the routes of several dogs fit in the budget of one render with the layout
   assert.ok(ms < RENDER_BUDGET_MS, `${Math.round(ms)} ms`)
 })
 
-test('the rounds of three farmers fit in the budget of one render with the layout and the dogs', () => {
+test('the ways of four farmers fit in the budget of one render with the layout and the dogs', () => {
   const ms = fastestOf(() => Number(execFileSync(process.execPath, [
     '--jitless', '--no-warnings', '--input-type=module', '-e',
-    `const { farmLayout, farmerMotion, workMotion } = await import(${JSON.stringify(MODULE)})
+    `const { barnDoor, farmLayout, wayToBarn, wayToBed, workMotion } = await import(${JSON.stringify(MODULE)})
      const start = performance.now()
      const { scene, size } = farmLayout(10, { tierra: 7, agua: 3 }, 1470, 841, 700)
-     for (let slot = 0; slot < 3; slot += 1) farmerMotion({ scene, size, time: 1e12, slot })
+     for (let look = 0; look < 4; look += 1) {
+       wayToBarn({ scene, size, look })
+       wayToBed({ scene, size, look, from: barnDoor(scene) })
+     }
      workMotion({ scene, size, animalId: 'dog', time: 1e12, number: 1, lane: 0 })
      process.stdout.write(String(performance.now() - start))`,
   ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })))

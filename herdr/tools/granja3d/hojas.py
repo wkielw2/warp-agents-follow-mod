@@ -13,6 +13,8 @@ SHEETS = {
     "": (12, 4, {"": (0, 12), "w": (2, 12)}, None),
     "-end": (8, 2, {"c": (0, 6)}, (6, 0)),
 }
+# The sheet of the garden, only of the farmers: see GARDEN_ROWS in animales.js.
+GARDEN_SHEET = (12, 8, {"s": (0, 6), "g": (2, 6), "h": (4, 6), "l": (6, 12)}, None)
 # Land animals stand on their lowest paw: clear rows kept under it when walking and working.
 GROUNDED = ("pig", "dog", "horse", "monkey", "peacock", "squirrel", "rabbit", "chick", "chickb",
             "farmer", "farmerb", "farmerc", "farmerd")
@@ -50,8 +52,9 @@ def grounded(picture):
 
 def pack(frames, name, target):
     margin = (CELL - FRAME) // 2
-    for suffix, (columns, rows, motions, sleep) in SHEETS.items():
-        if suffix and name in NO_CHEER:
+    sheets = dict(SHEETS, **({"-huerto": GARDEN_SHEET} if name in NO_CHEER else {}))
+    for suffix, (columns, rows, motions, sleep) in sheets.items():
+        if suffix == "-end" and name in NO_CHEER:
             motions = {}
         sheet = numpy.zeros((rows * CELL, columns * CELL, 4), dtype=numpy.float32)
         for file, column, row in cells(name, motions, sleep):
@@ -59,7 +62,7 @@ def pack(frames, name, target):
             bottom = (rows - 1 - row) * CELL + margin
             left = column * CELL + margin
             picture = lib.read_pixels(os.path.join(frames, file))
-            if not suffix and name in GROUNDED:
+            if suffix != "-end" and name in GROUNDED:
                 picture = grounded(picture)
             sheet[bottom:bottom + FRAME, left:left + FRAME] = picture
         lib.write_pixels(os.path.join(target, f"{name}{suffix}.png"), sheet)

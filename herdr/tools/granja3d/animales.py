@@ -938,6 +938,18 @@ def lying_farmer(shirt, band):
     return items
 
 
+def carrot(crown, tip, length=0.34, radius=0.11):
+    """A carrot hanging from its crown along `tip`, with its leaves on the other side."""
+    axis = tip.normalized()
+    items = [Blob([limb([crown, crown + axis * length * 0.45, crown + axis * length], [radius, radius * 0.7, 0.012],
+                        "#f08a24")], voxel=0.012, smooth=1)]
+    for lean in (-0.55, 0.0, 0.55):
+        side = Vector((lean, -lean * 0.4, 0))
+        items.append(Blob([limb([crown, crown - axis * 0.16 + side * 0.1, crown - axis * 0.3 + side * 0.22],
+                                [0.03, 0.04, 0.012], "#4f9a3a")], voxel=0.01, smooth=1))
+    return items
+
+
 def farmer(pose, t, shirt="#d9483b", band="#d9483b"):
     """The person of the main session: walks, hoes the ground or sleeps in a bed. Standing, nothing
     of it reaches under z = 0."""
@@ -945,13 +957,19 @@ def farmer(pose, t, shirt="#d9483b", band="#d9483b"):
         return lying_farmer(shirt, band)
     skin, denim, deep, boot = "#f2bf96", "#3f6fa8", "#2f5380", "#5e3a22"
     hair, dark, wood, metal = "#6b4226", "#33211c", "#b5773c", "#aab4bd"
-    walking, working = pose == "walk", pose == "work"
+    working, sowing, watering = pose == "work", pose == "sow", pose == "water"
+    carrying, pulling = pose == "carry", pose == "harvest"
+    walking = pose == "walk" or carrying
     # 0 with the hoe up, 1 with its blade on the ground.
     strike = 0.5 + 0.5 * math.cos(TAU * (t - 0.5)) if working else 0.0
-    bob = 0.03 * abs(wave(t * 2)) if walking else -0.05 * strike
+    # 0 crouched over the carrot, 1 standing with it out of the ground.
+    pull = 0.5 - 0.5 * math.cos(TAU * t) if pulling else 0.0
+    stoop = 1.0 - pull if pulling else (0.25 if sowing else 0.12 if watering else 0.0)
+    bob = 0.03 * abs(wave(t * 2)) if walking else -0.05 * strike - 0.16 * stoop * pulling
     hips_z = 0.6 + bob
-    body = Frame(at(0, 0, hips_z + 0.3), yaw=14, pitch=-24 * strike if working else 0)
-    head = Frame(at(0.04 + 0.2 * strike, 0, hips_z + 0.98 - 0.11 * strike), yaw=34, pitch=-14 * strike if working else 0)
+    lean = strike + 1.1 * stoop
+    body = Frame(at(0, 0, hips_z + 0.3), yaw=14, pitch=-24 * lean)
+    head = Frame(at(0.04 + 0.2 * lean, 0, hips_z + 0.98 - 0.11 * lean), yaw=34, pitch=-14 * lean)
     legs, boots = [], []
     for side, phase in ((1, 0), (-1, 0.5)):
         swing = 0.24 * wave(t, phase + 0.25) if walking else (0.14 * side if working else 0.0)
@@ -967,9 +985,20 @@ def farmer(pose, t, shirt="#d9483b", band="#d9483b"):
         # Towards the far side: what is nearer the camera than the boots would show below them.
         grips = (at(0.34 + 0.12 * strike, 0.04, hips_z + 0.44 - 0.3 * strike),
                  at(0.48 + 0.16 * strike, -0.2, hips_z + 0.46 - 0.4 * strike))
+    if sowing:
+        # One hand holds the bag, the other throws the seeds in an arc.
+        cast = 0.5 - 0.5 * math.cos(TAU * t)
+        grips = (at(0.22, 0.22, hips_z + 0.22), at(0.3 + 0.3 * cast, -0.34, hips_z + 0.12 + 0.16 * cast))
+    elif watering:
+        tip = 0.04 * wave(t)
+        grips = (at(0.34, 0.12, hips_z + 0.26 + tip), at(0.4, -0.2, hips_z + 0.2 + tip))
+    elif carrying:
+        grips = (at(0.38, 0.14, hips_z + 0.22), at(0.4, -0.18, hips_z + 0.22))
+    elif pulling:
+        grips = (at(0.42, 0.06, 0.3 + 0.62 * pull), at(0.42, -0.14, 0.3 + 0.62 * pull))
     for index, (side, phase) in enumerate(((1, 0.5), (-1, 0))):
         shoulder = body(0.02, 0.29 * side, 0.2)
-        if working:
+        if grips:
             hand = grips[index]
         else:
             swing = 0.24 * wave(t, phase + 0.25) if walking else 0.0
@@ -1004,6 +1033,33 @@ def farmer(pose, t, shirt="#d9483b", band="#d9483b"):
     items += cheeks(head, 0.26, 0.24, -0.11, 0.06, "#ee8f7c")
     items.append(Blob([limb([head(0.31, -0.09, -0.17), head(0.35, 0, -0.2), head(0.31, 0.09, -0.17)], 0.015, dark)],
                       voxel=0.01, smooth=1))
+    if sowing:
+        bag, hand = grips
+        items.append(Solid(ball(bag + at(0, 0, -0.04), (0.13, 0.12, 0.14), "#b98d5c"), rough=0.95))
+        for k in range(5):
+            fall = (t + k / 5) % 1
+            spot = hand + at(0.06 + 0.2 * fall, -0.05 + 0.05 * (k % 3), -0.05 - (hand.z - 0.16) * fall)
+            items.append(Solid(ball(spot, 0.028, "#f3d676"), rough=0.6))
+    if watering:
+        upper, lower = grips
+        middle = upper.lerp(lower, 0.5) + at(0.08, 0, -0.06)
+        can = "#5aa0c8"
+        mouth = middle + at(0.42, -0.08, 0.0)
+        items.append(Solid(ball(middle, (0.17, 0.16, 0.14), can, turn((0, 1, 0), 22)), rough=0.35))
+        items.append(Blob([limb([middle + at(0.1, -0.02, -0.04), mouth], [0.045, 0.035], can),
+                           limb([middle + at(-0.12, 0, 0.08), middle + at(0.02, 0, 0.22), middle + at(0.13, 0, 0.08)],
+                                0.028, can)], voxel=0.012, smooth=1))
+        items.append(Solid(ball(mouth, (0.05, 0.07, 0.07), "#46809f"), rough=0.35))
+        for k in range(6):
+            fall = (t * 2 + k / 6) % 1
+            spot = mouth + at(0.05 + 0.16 * fall, -0.04 + 0.04 * (k % 3), -(mouth.z - 0.1) * fall * fall)
+            items.append(Solid(ball(spot, (0.022, 0.022, 0.036), "#7cc9f2"), rough=0.2))
+    if carrying:
+        items += carrot(at(0.48, -0.02, hips_z + 0.46), Vector((0.1, 0, -1)), length=0.46, radius=0.15)
+    if pulling:
+        upper, lower = grips
+        items += carrot(upper.lerp(lower, 0.5) + at(0.04, 0, 0.02), Vector((0, 0, -1)), length=0.1 + 0.3 * pull,
+                        radius=0.12)
     if working:
         upper, lower = grips
         axis = (lower - upper).normalized()

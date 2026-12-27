@@ -363,7 +363,8 @@ test('an empty farm is still drawn', () => {
 })
 
 test('few animals are big and a high place makes them small', () => {
-  assert.equal(farmLayout(5, { tierra: 5, agua: 1 }, 1280, 793)?.size, 'big')
+  // The garden of the farmers takes ground where a fifth big one rested.
+  assert.equal(farmLayout(4, { tierra: 4, agua: 1 }, 1280, 793)?.size, 'big')
   assert.equal(farmLayout(5, { tierra: 60, agua: 1 }, 1280, 793)?.size, 'small')
 })
 

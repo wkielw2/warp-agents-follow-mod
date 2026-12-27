@@ -118,9 +118,17 @@ export const MOTIONS = {
 // The pictures of an animal in two sheets: Herdr drops the pictures not on screen and each one comes
 // back blank for a moment. Walking and working alternate all the time, so they share a sheet; the
 // other is only loaded if the animal celebrates or sleeps. Every cell has a clear margin around it.
-export const SHEET = { columns: { main: 12, end: 8 }, rows: { main: 4, end: 2 }, cell: 148, frame: 144 }
+export const SHEET = { columns: { main: 12, end: 8, garden: 12 }, rows: { main: 4, end: 2, garden: 8 }, cell: 148, frame: 144 }
+// What only the farmers do, in the third sheet of theirs: in the garden and on the way to the barn.
+export const GARDEN_MOTIONS = {
+  sow: { prefix: 's', frames: 6, ms: 140 },
+  water: { prefix: 'g', frames: 6, ms: 140 },
+  harvest: { prefix: 'h', frames: 6, ms: 200 },
+  carry: { prefix: 'l', frames: 12 },
+}
 // Each motion takes two rows of its sheet, looking left and looking right.
 const SHEET_ROWS = { walk: 0, work: 2, celebrate: 0 }
+const GARDEN_ROWS = { sow: 0, water: 2, harvest: 4, carry: 6 }
 const SLEEP_CELL = { column: 6, row: 0 }
 // Who rests on a branch instead of standing on the first walking frame: its column of the end sheet.
 const PERCHED = new Map([['owl', 7]])
@@ -133,6 +141,11 @@ export const spriteFor = (animalId, pose, frame, facing) => {
   if (isPerched(animalId, pose)) {
     return { file: `${animalId}-end.png`, sheet: 'end', column: PERCHED.get(animalId), row: facing === 'right' ? 1 : 0 }
   }
+  if (Object.hasOwn(GARDEN_ROWS, pose)) {
+    const row = GARDEN_ROWS[pose] + (facing === 'right' ? 1 : 0)
+
+    return { file: `${animalId}-huerto.png`, sheet: 'garden', column: frame, row }
+  }
   const isMoving = Object.hasOwn(MOTIONS, pose)
   const sheet = pose === 'celebrate' ? 'end' : 'main'
   const row = (isMoving ? SHEET_ROWS[pose] : SHEET_ROWS.walk) + (facing === 'right' ? 1 : 0)
@@ -142,7 +155,7 @@ export const spriteFor = (animalId, pose, frame, facing) => {
 
 /** Frame of a motion at `time`; the number shifts the phase. */
 export const spriteFrame = (pose, time, number) => {
-  const { frames, ms = FRAME_MS } = MOTIONS[pose] ?? MOTIONS.walk
+  const { frames, ms = FRAME_MS } = MOTIONS[pose] ?? GARDEN_MOTIONS[pose] ?? MOTIONS.walk
 
   return (Math.floor(time / ms) + number * PHASE_STEP) % frames
 }
@@ -283,6 +296,13 @@ const HILLS = { maxHeight: 112, share: 0.75, rise: 2 }
 const HILL_CREST = 0.083
 const ASTRO = { share: 0.14, maxSide: 48, top: 10 }
 const SIGN = { width: 56, height: 22, gap: 8 }
+const TROUGH = { ratio: 12 / 7, side: 1.2, minWidth: 48, depth: 0.35, left: 14 }
+/** The garden of the farmers, one plot for each, between the barn and the house: the width of a
+ * plot (a share of the width of the farm, within limits), the shape of its picture, and in shares of
+ * it where whoever works it stands. `above` is the room the board of the house takes. */
+export const GARDEN = {
+  width: 0.11, minWidth: 40, maxWidth: 112, ratio: 2.5, gap: 8, row: 1.6, stand: [0.24, 0.72], below: 34, above: 26, shrink: [1, 0.85, 0.7, 0.55, 0.45], smallest: 28,
+}
 /** The house of the farmers: how big it is (shares of the width of the farm and of the depth of its
  * ground), the shape of its picture, and in shares of it where the beds and the door are and how wide
  * the picture of a sleeper is. `tools/granja3d/escenario.py` prints `ratio`, `beds`, `door` and `side`.
@@ -299,6 +319,9 @@ export const FRONT_FENCE = 24
 // Labels may cover the front fence, never leave the scene.
 const BOTTOM_MARGIN = 6
 const SIDE_MARGIN = 14
+
+const troughWidth = scene =>
+  Math.max(TROUGH.minWidth, Math.min(scene.height * 0.17, scene.width * 0.08) * TROUGH.side)
 
 export const hillsOf = horizon => {
   const height = Math.min(HILLS.maxHeight, horizon * HILLS.share)
@@ -324,6 +347,69 @@ const MIN_SCENE_BESIDE_LIST = 600
 
 /** Whether the list goes at the right of the farm; if the farm would get too narrow, it stays below. */
 export const isListAside = width => width - LIST_WIDTH - 2 * PAGE_MARGIN >= MIN_SCENE_BESIDE_LIST
+
+const SCAN_STEP = 6
+
+// The free spot of the whole ground nearest to the wanted one, or null.
+const anywhere = (scene, wanted, taken) => {
+  let best = null
+  let distance = Infinity
+  for (let y = 0; y <= scene.height - wanted.height; y += SCAN_STEP) {
+    for (let x = 0; x <= scene.width - wanted.width; x += SCAN_STEP) {
+      const away = Math.hypot(x - wanted.x, y - wanted.y)
+      if (away < distance && isFreeFor(scene, { ...wanted, x, y }, taken)) {
+        best = { ...wanted, x, y }
+        distance = away
+      }
+    }
+  }
+
+  return best
+}
+
+// Two rows of two plots, placed once everything else is: the garden takes a free spot of the ground
+// near the barn and the house, smaller where the room runs short, and moves nobody.
+const placeGarden = scene => {
+  const { width, barn, house } = scene
+  const wanted = clamp(width * GARDEN.width, GARDEN.minWidth, GARDEN.maxWidth)
+  const top = barn.y + barn.height
+  const boxOf = plot => {
+    const height = plot / GARDEN.ratio * (GARDEN.row + 1)
+    const y = Math.max(top, Math.min(top + GARDEN.below, house.y - GARDEN.above - height))
+
+    return box(SIDE_MARGIN, y, 2 * plot + GARDEN.gap, height)
+  }
+  const board = { ...house, y: house.y - GARDEN.above, height: house.height + GARDEN.above }
+  const taken = [barn, scene.silo, orchardOf(scene), scene.pond, scene.sign, board, troughSpot(scene), ...stationsOf(scene)]
+  let garden = null
+  for (const share of GARDEN.shrink) {
+    garden = clearOf(scene, boxOf(Math.max(GARDEN.minWidth, wanted * share)), taken)
+    if (garden) break
+  }
+  // Nothing free beside its place: anywhere on the ground, the nearest to it, however small.
+  for (const plot of [wanted, GARDEN.minWidth, GARDEN.smallest]) {
+    garden ??= anywhere(scene, boxOf(plot), taken)
+  }
+  garden ??= boxOf(GARDEN.smallest)
+  const plot = (garden.width - GARDEN.gap) / 2
+  const height = plot / GARDEN.ratio
+  const plots = [0, 1, 2, 3].map(index => box(garden.x + (index % 2) * (plot + GARDEN.gap),
+    garden.y + Math.floor(index / 2) * height * GARDEN.row, plot, height))
+
+  return { garden, plots }
+}
+
+const gardens = new Map()
+
+const gardenFor = scene => {
+  const key = `${scene.width}x${scene.height}`
+  if (!gardens.has(key)) {
+    if (gardens.size >= CACHED_SCENES) gardens.clear()
+    gardens.set(key, placeGarden(scene))
+  }
+
+  return gardens.get(key)
+}
 
 /**
  * Places of the fixed things of the farm, or null when there is no room to draw it.
@@ -367,7 +453,9 @@ export const sceneOf = (width, windowHeight, filledHeight) => {
   const siloWidth = siloHeight * SILO.ratio
   const silo = box(barn.x + barn.width + SILO.gap, barn.y + barn.height - siloHeight, siloWidth, siloHeight)
 
-  return { ...scene, barn, silo, tree, pond, house, sign, astro: box(scene.width * 0.62, Math.min(ASTRO.top, crest - astro), astro, astro) }
+  const fixed = { ...scene, barn, silo, tree, pond, house, sign, astro: box(scene.width * 0.62, Math.min(ASTRO.top, crest - astro), astro, astro) }
+
+  return { ...fixed, ...gardenFor(fixed) }
 }
 
 const HABITATS = new Map([
@@ -440,7 +528,7 @@ const candidatesOf = (scene, cell, taken) => {
   const { left, right, top, bottom } = boundsOf(scene, cell)
   // In a narrow scene the stations would leave no room to rest: there they only decorate.
   const stations = scene.width > NARROW_SCENE ? stationsOf(scene) : []
-  const blocked = [scene.barn, scene.silo, scene.tree, scene.pond, scene.sign, scene.house, ...stations, ...taken]
+  const blocked = [scene.barn, scene.silo, scene.tree, scene.pond, scene.sign, scene.house, scene.garden, ...stations, ...taken]
   const found = []
   const step = gridStep(right - left, bottom - top)
   for (let y = top; y <= bottom; y += step.y) {
@@ -530,7 +618,7 @@ const placesOf = (cache, scene, size, habitat) => {
     const taken = size === 'small' ? placesOf(cache, scene, 'big', habitat).map(shrunk) : []
     // In a narrow scene, as the stations, the second easel leaves no room to rest.
     const easel = scene.width > NARROW_SCENE ? propsOf(scene, CELLS.big, 'caballete').slice(1) : []
-    const added = habitat === 'agua' ? [] : [orchardOf(scene), troughSpot(scene), scene.house, ...easel]
+    const added = habitat === 'agua' ? [] : [orchardOf(scene), troughSpot(scene), scene.house, scene.garden, ...easel]
     const places = fill(candidatesFor(scene, habitat, CELLS[size]), taken, added)
     cache.set(key, places.map(withDepth(scene, CELLS[size])))
   }
@@ -949,6 +1037,29 @@ export const wayToBed = ({ scene, size, from, look }) => {
   return { length, at: share => pointAlong({ points, length }, share) }
 }
 
+/** The door of the barn, where the crop is left. */
+export const barnDoor = ({ barn }) => ({ x: Math.round(barn.x + barn.width / 2), y: Math.round(barn.y + barn.height + 6) })
+
+/** Where the feet of whoever works the plot of a look are. */
+export const standOf = (scene, look) => {
+  const { x, y, width, height } = scene.plots[look]
+  const [across, down] = GARDEN.stand
+
+  return { x: Math.round(x + width * across), y: Math.round(y + height * down) }
+}
+
+/** The way from the plot of a look to the door of the barn, as `wayToBed` gives it. */
+export const wayToBarn = ({ scene, size, look }) => {
+  const path = pathBetween(scene, feetBounds(scene, CELLS[size]), standOf(scene, look), barnDoor(scene))
+  const points = [standOf(scene, look), ...path.points.slice(1, -1), barnDoor(scene)]
+  const length = points.slice(1).reduce((total, point, index) => total + lengthOf(points[index], point), 0)
+
+  return { length, at: share => pointAlong({ points, length }, share) }
+}
+
+/** How big a farmer is drawn with its feet at `y`: the further back, the smaller. */
+export const farmerScale = (scene, size, y) => depthScale(feetBounds(scene, CELLS[size]), y)
+
 const HOUSE_MARGIN = 6
 
 // The ground the house takes, with a little room round it.
@@ -1230,20 +1341,6 @@ const roundMotion = ({ scene, size, time, number, round }) => {
 
 const searchMotion = ({ scene, size, time, number }) =>
   roundMotion({ scene, size, time, number, round: searchOf(scene, size, number) })
-
-// A walk, in px/s, that matches the stride of the pictures, and a stay long enough to hoe a while.
-const FARMER = { speed: 32, dwell: 6000 }
-// Rounds of their own, apart from the ones of the dogs.
-const FARMER_ROUTE = 20
-
-/**
- * Where a farmer is at `time`: walking between spots of the free ground or stopped at one.
- * `slot` (0 to 2) gives each one a round of its own.
- */
-export const farmerMotion = ({ scene, size, time, slot }) => roundMotion({
-  scene, size, time, number: slot,
-  round: roundOf({ scene, size, number: FARMER_ROUTE + slot, ...FARMER }),
-})
 
 export const MAX_HOLES = 12
 /** How long a finished hole stays, fading in its last part. */
@@ -1686,7 +1783,6 @@ export const bubbleSpots = (wanted, blocked) => {
 }
 
 // The trough goes by the left fence, where no route passes. Sizes follow the stations.
-const TROUGH = { ratio: 12 / 7, side: 1.2, minWidth: 48, depth: 0.35, left: 14 }
 // The apples, as fractions of the box of the tree: centres of the hanging ones, feet of the fallen ones.
 const HANGING = [
   [0.36, 0.13], [0.62, 0.14], [0.2, 0.25], [0.48, 0.26], [0.77, 0.24],
@@ -1707,8 +1803,7 @@ export const orchardOf = ({ tree }) => ({ ...tree, height: Math.round(tree.heigh
 const troughs = new Map()
 
 const placeTrough = scene => {
-  const side = Math.min(scene.height * 0.17, scene.width * 0.08)
-  const width = Math.max(TROUGH.minWidth, side * TROUGH.side)
+  const width = troughWidth(scene)
   const height = width / TROUGH.ratio
   const base = scene.horizon + 14 + TROUGH.depth * (scene.height - scene.horizon - 22)
   const gate = gateOf(scene)

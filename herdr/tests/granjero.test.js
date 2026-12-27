@@ -5,7 +5,8 @@ import { MAIN_LINGER_MS, MAIN_MODEL_IDLE_MS, TOOL_IDLE_MS, buildView, isMainWork
   from '../agentes-claude/model.js'
 import { MAX_MAIN_SESSIONS, SCAN_BUDGET_MS, createReader } from '../agentes-claude/reader.js'
 import { CELLS, FARMER_LOOKS, HOUSE, bedOf, doorOf, gateOf, stationsOf, travelSpot, troughSpot, wayToBed, assignVariants,
-  farmerMotion, habitatOf, sceneOf, workMotion } from '../agentes-claude/animales.js'
+  barnDoor, habitatOf, sceneOf, standOf, wayToBarn, workMotion } from '../agentes-claude/animales.js'
+import { HARVEST_MS, STAGES, doingOf, settled, stageOf, stepFarmer } from '../agentes-claude/huerto.js'
 import { callOf, farmWindow, idOf, nodesOf, recordsOf } from './stubs/farm.js'
 
 const NOW = Date.parse('2026-01-15T12:00:00.000Z')
@@ -208,22 +209,80 @@ test('a session that cannot be read is left out without failing the others', asy
 
 const scene = sceneOf(1470, 841)
 const feetOf = motion => ({ x: motion.x + CELLS.big.width / 2, y: motion.y + CELLS.big.headroom + CELLS.big.image })
-const walkOf = slot => Array.from({ length: 2000 }, (_, step) =>
-  farmerMotion({ scene, size: 'big', time: step * 100, slot }))
+const WAY = { toBarn: 100, toBed: 200 }
+const step = (state, dt, isAsleep) => stepFarmer(state, { ...WAY, dt, isAsleep, speed: 50 })
+const doing = (state, isAsleep) => doingOf(state, { ...WAY, isAsleep })
+const awake = (worked = 0) => settled({ ...WAY, isAsleep: false, worked })
 
-test('a farmer walks the ground inside the farm and stops to work', () => {
-  const seen = walkOf(0)
+const ids = (count, from = 0) => Array.from({ length: count }, (_, index) => `toolu_${from + index}`)
+const work = (state, actionIds, dt = 100) => stepFarmer(state, { ...WAY, dt, isAsleep: false, speed: 50, actionIds })
 
-  assert.ok(seen.some(one => one.isWorking) && seen.some(one => !one.isWorking))
-  assert.ok(seen.every(one => one.ground === feetOf(one).y && one.ground > scene.horizon && one.ground <= scene.height))
-  assert.ok(seen.every((one, index) => index === 0 || Math.abs(one.x - seen[index - 1].x) < 12))
+test('the crop grows with each action of the session, not with time', () => {
+  assert.equal(stageOf(work(awake(), [], 600000)), 1)
+  assert.deepEqual([4, 5, 15, 30].map(count => stageOf(work(awake(), ids(count)))), [1, 2, 3, 4])
+  assert.deepEqual([1, 5, 15].map(count => doing(work(awake(), ids(count)), false)), ['sow', 'water', 'work'])
+  assert.deepEqual(new Set([1, 8000, 16000].map(dt => doing(work(awake(), ids(30), dt), false))), new Set(['work', 'water']))
 })
 
-test('each farmer has a look and a round of its own', () => {
+test('an action seen in one reading after another grows the crop only once', () => {
+  const state = work(work(awake(), ids(3)), ids(5))
+
+  assert.equal(state.seen.length, 5)
+  assert.equal(work(state, ids(2, 3)).seen.length, 5)
+})
+
+test('what was harvested does not grow the next crop, though its turn is still in sight', () => {
+  const harvest = step(work(awake(), ids(20)), HARVEST_MS, true)
+
+  const after = work(step(harvest, 2000, false), ids(22))
+  const back = work(work(after, ids(22), 10000), ids(22))
+
+  assert.equal(back.seen.length, 2)
+})
+
+test('when the turn ends it harvests, leaves the crop at the barn and goes to bed', () => {
+  let state = step(work(awake(), ids(5)), HARVEST_MS / 2, true)
+  assert.equal(doing(state, true), 'harvest')
+  assert.equal(stageOf(state), 2)
+  state = step(state, HARVEST_MS / 2, true)
+  assert.equal(stageOf(state), 0)
+  assert.equal(doing(state, true), 'carry')
+  state = step(state, 2000, true)
+  assert.deepEqual([state.walked, state.isCarrying, doing(state, true)], [100, false, 'walk'])
+  state = step(state, 9000, true)
+  assert.deepEqual([state.walked, doing(state, true)], [300, 'bed'])
+})
+
+test('woken with the crop in its arms it delivers it before going back', () => {
+  const carrying = step(step(awake(20000), HARVEST_MS, true), 1000, true)
+
+  const delivered = step(carrying, 2000, false)
+
+  assert.deepEqual([doing(carrying, false), delivered.walked, delivered.isCarrying], ['carry', 100, false])
+  assert.equal(step(delivered, 2000, false).walked, 0)
+})
+
+test('a turn that never reached the plot has nothing to harvest', () => {
+  assert.equal(doing(step(awake(0), 1000, true), true), 'walk')
+})
+
+test('each farmer has a look and a plot of its own', () => {
   const looks = assignVariants(new Map(), ['a', 'b', 'c', 'd'].map(key => ({ key, animalId: 'farmer' })))
 
   assert.deepEqual([...looks.values()], FARMER_LOOKS)
-  assert.notDeepEqual(walkOf(0)[0].x, walkOf(1)[0].x)
+  assert.equal(new Set([0, 1, 2, 3].map(look => JSON.stringify(standOf(scene, look)))).size, 4)
+})
+
+test('the plots are free ground of the farm, and the way to the barn ends at its door', () => {
+  const overlap = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+  for (const one of [sceneOf(900, 841, 500), sceneOf(1470, 841), sceneOf(1512, 841, 850), sceneOf(420, 841, 500)]) {
+    const things = [one.barn, one.silo, one.pond, one.house, one.sign, troughSpot(one), ...stationsOf(one)]
+
+    assert.ok(one.plots.every(plot => !things.some(thing => overlap(plot, thing))), `${one.width}`)
+    assert.ok(one.plots.every(plot => plot.y >= one.barn.y + one.barn.height && plot.x >= 0 && plot.x + plot.width <= one.width))
+    const { x, y } = wayToBarn({ scene: one, size: 'big', look: 3 }).at(1)
+    assert.deepEqual({ x, y }, barnDoor(one))
+  }
 })
 
 const read = (app, records, mains) => app.applyReading({ records, unreadable: 0, mains })
@@ -309,7 +368,7 @@ const walkUntil = (t, app, isThere) => {
 }
 const apart = ([x, y], [otherX, otherY]) => Math.hypot(x - otherX, y - otherY)
 
-test('a farmer walks to its house to sleep and back to where it was when it wakes', t => {
+test('a farmer harvests, goes by the barn to its bed and comes back to its plot when it wakes', t => {
   t.mock.timers.enable({ apis: ['Date'], now: NOW })
   const { app } = farmWindow()
   busyOne(app)
@@ -334,7 +393,7 @@ test('a farmer walks to its house to sleep and back to where it was when it wake
   t.mock.timers.tick(500)
   // Getting up, the picture goes from lying on the mattress to standing on the floor.
   assert.ok(apart(spotOf(app), seated) < 90, `${spotOf(app)} ${seated}`)
-  walkUntil(t, app, () => app.naps.values().next().value.since === null)
+  walkUntil(t, app, () => app.naps.values().next().value.walked === 0)
   assert.ok(apart(spotOf(app), atWork) < 30, `${spotOf(app)} ${atWork}`)
 })
 
@@ -673,7 +732,7 @@ test('a window resized while a farmer walks back to work does not leave it on it
   app.paneSize = { width: 1920, height: 1000 }
   drawn(app)
 
-  assert.equal(app.naps.values().next().value.since, null)
+  assert.equal(app.naps.values().next().value.walked, 0)
 })
 
 test('closing a sleeping session takes its farmer and its place on the board', t => {
@@ -732,8 +791,12 @@ test('closing a sleeping session takes the farmer out by the side of the door, n
     `sale por ${JSON.stringify(exits)} y la puerta está en ${JSON.stringify(door)}`)
 })
 
-const roundSpots = (scene, slot) => Array.from({ length: 60 }, (_, step) =>
-  farmerMotion({ scene, size: 'big', time: step * 4700, slot }))
+// Where the pictures of a farmer are on its way from its plot to the barn.
+const roundSpots = (scene, slot) => Array.from({ length: 60 }, (_, step) => {
+  const { x, y } = wayToBarn({ scene, size: 'big', look: slot }).at(step / 59)
+
+  return { x: x - CELLS.big.width / 2, y: y - CELLS.big.headroom - CELLS.big.image }
+})
 const feetInside = (scene, spots) => spots.filter(spot => insideOf(scene.house, feetOf(spot)))
 
 test('no round and no way in or out of the farm goes through the house', () => {

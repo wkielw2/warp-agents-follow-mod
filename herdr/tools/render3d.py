@@ -34,6 +34,10 @@ def motions_of(ends):
     return FRAMES if ends else {pose: FRAMES[pose] for pose in ("walk", "work")}
 
 
+# What only the farmers do, in the garden: rendered with the framing of the rest.
+GARDEN = {"sow": ("s", 6), "water": ("g", 6), "harvest": ("h", 6), "carry": ("l", 12)}
+
+
 def framing(animal, ends=True):
     """Centre, bottom and width of the picture, wide enough for every pose of the animal."""
     view = lib.view_vector()
@@ -81,6 +85,11 @@ def render_animal(name, folder, sample):
         return
     with tempfile.TemporaryDirectory() as frames:
         for pose, (prefix, count) in motions_of(ends).items():
+            for index in range(count):
+                base = os.path.join(frames, f"{name}-{prefix}{index:02d}")
+                shoot(animal(pose, index / count), f"{base}.png", SIZE, centre, low, scale)
+                lib.write_pixels(f"{base}r.png", lib.read_pixels(f"{base}.png")[:, ::-1, :])
+        for pose, (prefix, count) in ({} if ends else GARDEN).items():
             for index in range(count):
                 base = os.path.join(frames, f"{name}-{prefix}{index:02d}")
                 shoot(animal(pose, index / count), f"{base}.png", SIZE, centre, low, scale)
