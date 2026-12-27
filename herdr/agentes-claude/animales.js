@@ -50,8 +50,8 @@ export const animalFor = type => {
 }
 
 // Looks of one animal, so two of them on the farm are told apart.
-// The farmers, one for each main session at work: each look has a cap and a shirt of its own.
-export const FARMER_LOOKS = ['farmer', 'farmerb', 'farmerc']
+// The farmers, one for each main session on the farm: each look has a cap and a shirt of its own.
+export const FARMER_LOOKS = ['farmer', 'farmerb', 'farmerc', 'farmerd']
 const VARIANTS = new Map([['chick', ['chick', 'chickb']], ['farmer', FARMER_LOOKS]])
 
 /**
@@ -282,7 +282,15 @@ const HILLS = { maxHeight: 112, share: 0.75, rise: 2 }
 // The crests of the picture of the hills start this far down it.
 const HILL_CREST = 0.083
 const ASTRO = { share: 0.14, maxSide: 48, top: 10 }
-const SIGN = { width: 56, height: 22 }
+const SIGN = { width: 56, height: 22, gap: 8 }
+/** The house of the farmers: how big it is (shares of the width of the farm and of the depth of its
+ * ground), the shape of its picture, and in shares of it where the beds and the door are and how wide
+ * the picture of a sleeper is. `tools/granja3d/escenario.py` prints `ratio`, `beds`, `door` and `side`.
+ * Farmers walk to it at `speed` px/s. */
+export const HOUSE = {
+  width: 0.24, depth: 0.9, ratio: 1.823, side: 0.395, speed: 48,
+  beds: [[0.279, 0.344], [0.721, 0.344], [0.279, 0.662], [0.721, 0.662]], door: [1.04, 0.778],
+}
 // Shares of the barn; its picture is half as wide as it is high. It stands beside the barn.
 const SILO = { height: 0.72, ratio: 0.5, gap: 2 }
 const POND_RATIO = 1.9
@@ -346,7 +354,11 @@ export const sceneOf = (width, windowHeight, filledHeight) => {
   const pondWidth = Math.min(scene.width * pondShare, groundHeight * 1.35)
   const pondHeight = pondWidth / POND_RATIO
   const pond = box(scene.width * 0.97 - pondWidth, scene.height - pondHeight - 8, pondWidth, pondHeight)
-  const sign = box(SIDE_MARGIN, scene.height - FRONT_FENCE - SIGN.height, SIGN.width, SIGN.height)
+  // The house of the farmers takes the front left corner; everything else makes room for it.
+  const houseWidth = Math.min(scene.width * HOUSE.width, groundHeight * HOUSE.depth)
+  const houseHeight = houseWidth / HOUSE.ratio
+  const house = box(SIDE_MARGIN, scene.height - FRONT_FENCE - houseHeight, houseWidth, houseHeight)
+  const sign = box(house.x + house.width + SIGN.gap, scene.height - FRONT_FENCE - SIGN.height, SIGN.width, SIGN.height)
   const hills = hillsOf(scene.horizon)
   const crest = Math.floor(hills.top + hills.height * HILL_CREST)
   const astro = Math.min(scene.height * ASTRO.share, ASTRO.maxSide, crest)
@@ -355,7 +367,7 @@ export const sceneOf = (width, windowHeight, filledHeight) => {
   const siloWidth = siloHeight * SILO.ratio
   const silo = box(barn.x + barn.width + SILO.gap, barn.y + barn.height - siloHeight, siloWidth, siloHeight)
 
-  return { ...scene, barn, silo, tree, pond, sign, astro: box(scene.width * 0.62, Math.min(ASTRO.top, crest - astro), astro, astro) }
+  return { ...scene, barn, silo, tree, pond, house, sign, astro: box(scene.width * 0.62, Math.min(ASTRO.top, crest - astro), astro, astro) }
 }
 
 const HABITATS = new Map([
@@ -428,7 +440,7 @@ const candidatesOf = (scene, cell, taken) => {
   const { left, right, top, bottom } = boundsOf(scene, cell)
   // In a narrow scene the stations would leave no room to rest: there they only decorate.
   const stations = scene.width > NARROW_SCENE ? stationsOf(scene) : []
-  const blocked = [scene.barn, scene.silo, scene.tree, scene.pond, scene.sign, ...stations, ...taken]
+  const blocked = [scene.barn, scene.silo, scene.tree, scene.pond, scene.sign, scene.house, ...stations, ...taken]
   const found = []
   const step = gridStep(right - left, bottom - top)
   for (let y = top; y <= bottom; y += step.y) {
@@ -518,7 +530,7 @@ const placesOf = (cache, scene, size, habitat) => {
     const taken = size === 'small' ? placesOf(cache, scene, 'big', habitat).map(shrunk) : []
     // In a narrow scene, as the stations, the second easel leaves no room to rest.
     const easel = scene.width > NARROW_SCENE ? propsOf(scene, CELLS.big, 'caballete').slice(1) : []
-    const added = habitat === 'agua' ? [] : [orchardOf(scene), troughSpot(scene), ...easel]
+    const added = habitat === 'agua' ? [] : [orchardOf(scene), troughSpot(scene), scene.house, ...easel]
     const places = fill(candidatesFor(scene, habitat, CELLS[size]), taken, added)
     cache.set(key, places.map(withDepth(scene, CELLS[size])))
   }
@@ -580,7 +592,7 @@ const JOBS = new Map([
   ['dog', { speed: 55, search: true }],
   ['peacock', { from: [0.55, 0.14], to: [0.72, 0.3], speed: 20, touch: 'from' }],
   ['turtle', { from: [-0.8, 0.31], to: [0.8, 0.11], speed: 24 }],
-  ['squirrel', { from: [0.36, 1], to: [0.48, 0.9], speed: 40 }],
+  ['squirrel', { from: [0.42, 1], to: [0.48, 0.9], speed: 40 }],
   ['horse', { from: [0.08, 0.12], to: [0.37, 0.56], speed: 75, load: true, touch: 'to' }],
   ['rabbit', { from: [0.14, 0.45], to: [0.37, 0.72], speed: 50, hop: true }],
   ['chick', { from: [0.43, 0.22], to: [0.66, 0.43], speed: 35 }],
@@ -688,7 +700,7 @@ export const stationsOf = scene => {
   const key = `${scene.width}x${scene.height}`
   if (!stationCache.has(key)) {
     if (stationCache.size >= CACHED_SCENES) stationCache.clear()
-    const taken = [scene.barn, scene.silo, orchardOf(scene), scene.sign, scene.pond]
+    const taken = [scene.barn, scene.silo, orchardOf(scene), scene.sign, scene.pond, scene.house]
     const placed = wantedStations(scene).map(wanted => {
       const spot = placeStation(scene, wanted, taken)
       taken.push(spot)
@@ -825,7 +837,7 @@ const propsOf = (scene, cell, item) => {
   if (copyCache.size >= CACHED_COPIES) copyCache.clear()
   const stations = stationsOf(scene)
   const station = stations.find(other => other.item === item)
-  const things = [scene.barn, scene.silo, orchardOf(scene), scene.pond, scene.sign, troughSpot(scene), ...stations]
+  const things = [scene.barn, scene.silo, orchardOf(scene), scene.pond, scene.sign, troughSpot(scene), scene.house, ...stations]
   const props = [station]
   for (let pair = 1; pair <= MAX_COPIES; pair += 1) {
     const taken = [...things, ...props]
@@ -857,7 +869,15 @@ const touchSpot = ({ scene, bounds, cell, animalId, lane, freeX }) => {
   const home = freeX >= props[0].x + props[0].width / 2 ? 1 : -1
   const facing = (lane % 2 === 0 ? home : -home) > 0 ? 'left' : 'right'
 
-  return { ...spotOn({ scene, bounds, cell, touch, prop, facing }), facing, prop: prop === props[0] ? null : prop }
+  // In a low window an object may stand right beside the house: whoever walks there stays just
+  // outside its ground, so that the way back goes round it. Flyers go over it.
+  const spot = spotOn({ scene, bounds, cell, touch, prop, facing })
+  const clear = scene.house.x + scene.house.width + HOUSE_MARGIN + 1
+  const isInHouse = !JOBS.get(animalId)?.arc && holds(houseGround(scene), spot)
+  // Only one can step aside: the others would pile up on it, so they wait their turn.
+  if (isInHouse && lane > 0) return null
+
+  return { ...spot, x: isInHouse ? clear : spot.x, facing, prop: prop === props[0] ? null : prop }
 }
 
 // Lanes that can be told apart beside a route.
@@ -899,6 +919,49 @@ const postOf = (cell, { x, y }) => {
   return { x: x - height * PERCH.ratio / 2, y: y - height, width: height * PERCH.ratio, height }
 }
 
+/** Where the feet of a farmer go to lie down in the bed of a look: the middle of its mattress. */
+export const bedOf = (scene, look) => {
+  const { x, y, width, height } = scene.house
+  const [across, down] = HOUSE.beds[look]
+
+  return { x: x + width * across, y: y + height * down }
+}
+
+/** Just outside the door, on the right wall of the house. */
+export const doorOf = scene => ({
+  // In a small house the share alone would leave it inside the room kept round the walls.
+  x: scene.house.x + Math.max(scene.house.width * HOUSE.door[0], scene.house.width + HOUSE_MARGIN + 2),
+  y: scene.house.y + scene.house.height * HOUSE.door[1],
+})
+
+/** The way from a point of the ground to a bed, round the things to the door and in: how long it
+ * is and the point at `share` of it. */
+export const wayToBed = ({ scene, size, from, look }) => {
+  const rounded = ({ x, y }) => ({ x: Math.round(x), y: Math.round(y) })
+  const bounds = feetBounds(scene, CELLS[size])
+  const outside = pathBetween(scene, bounds, rounded(from), rounded(doorOf(scene))).points
+  // The way out keeps clear of the ramp of the pond and may start higher than the walker stands: it
+  // walks there first, without a jump.
+  // The door itself too: beside the pond its ramp would lift it, and the walker would cut the corner.
+  const points = [rounded(from), ...outside, doorOf(scene), bedOf(scene, look)]
+  const length = points.slice(1).reduce((total, point, index) => total + lengthOf(points[index], point), 0)
+
+  return { length, at: share => pointAlong({ points, length }, share) }
+}
+
+const HOUSE_MARGIN = 6
+
+// The ground the house takes, with a little room round it.
+const houseGround = ({ house }) => ({
+  x: house.x - HOUSE_MARGIN, y: house.y - HOUSE_MARGIN,
+  width: house.width + 2 * HOUSE_MARGIN, height: house.height + 2 * HOUSE_MARGIN,
+})
+
+// A point of a route that would fall in the house is moved beside it, on the side of the farm.
+const outOfHouse = (scene, point) => (holds(houseGround(scene), point)
+  ? { ...point, x: scene.house.x + scene.house.width + 2 * HOUSE_MARGIN }
+  : point)
+
 // Ground a walker goes round: a standing thing from a bit under its top down to its foot.
 const OBSTACLE = { from: 0.2, to: 0.8 }
 const DETOUR_GAP = 6
@@ -907,6 +970,7 @@ const LOOK_BACK = 1
 const obstaclesOf = scene => [
   scene.barn, scene.silo, troughSpot(scene), ...stationsOf(scene).filter(station => !FLAT_STATIONS.has(station.item)),
 ].map(({ x, y, width, height }) => ({ x, y: y + height * OBSTACLE.from, width, height: height * (OBSTACLE.to - OBSTACLE.from) }))
+  .concat(houseGround(scene))
 
 const holds = (rect, { x, y }) => x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height
 
@@ -1001,7 +1065,7 @@ const pointAlong = ({ points, length }, share) => {
 const routeOf = (scene, bounds, cell, job, habitat) => {
   if (job.perch) return perchRoute(scene, cell, job.perch.item)
   if (habitat !== 'agua') {
-    return ['from', 'to'].map(end => (job.beside?.[end]
+    return ['from', 'to'].map(end => outOfHouse(scene, job.beside?.[end]
       ? frontOf(scene, job.beside[end])
       : groundPoint(bounds, job[end])))
   }
@@ -1027,7 +1091,8 @@ export const stationFootprints = scene => [
   y: y + height * ((FOOTING[item] ?? FOOTING.station) - FOOTPRINT.behind),
   width: width + 2 * FOOTPRINT.margin,
   height: height * (FOOTPRINT.behind + (item === 'abrevadero' ? TROUGH_FRONT : FOOTPRINT.front)),
-}))
+// The house takes its whole box: nobody stops in it or walks across it.
+})).concat(houseGround(scene))
 
 const SEARCH_GRID = { columns: 16, rows: 9 }
 const SEARCH_STOPS = 12
@@ -1370,7 +1435,9 @@ export const phaseAt = (life, now) => {
 /** The gate of the front fence, clear of the pond and of the ramp beside it. */
 export const gateOf = scene => {
   const limit = scene.pond.x - GATE_WIDTH - WATER_MARGIN
-  const x = Math.max(SIDE_MARGIN, Math.min(scene.width * GATE_AT, scene.pond.x - scene.pond.height, limit))
+  const beside = scene.house.x + scene.house.width + SIGN.gap + SIGN.width
+  // Beside the house, but never in the pond: a narrow farm has no room for both.
+  const x = Math.max(SIDE_MARGIN, Math.min(Math.max(beside, Math.min(scene.width * GATE_AT, scene.pond.x - scene.pond.height)), limit))
 
   return { x: Math.round(x), y: scene.height - FRONT_FENCE, width: GATE_WIDTH, height: FRONT_FENCE }
 }
@@ -1387,11 +1454,28 @@ export const travelSpot = ({ scene, size, habitat, phase, share, origin }) => {
   const door = habitat === 'aire'
     ? { x: clamp(origin.x - scene.width * 0.15, 0, scene.width - cell.width), y: 0 }
     : { x: gate.x + (gate.width - cell.width) / 2, y: scene.height - cell.height - BOTTOM_MARGIN }
-  const x = door.x + (origin.x - door.x) * inside
+  let x = door.x + (origin.x - door.x) * inside
   let y = door.y + (origin.y - door.y) * inside
   if (habitat === 'tierra') {
     const feet = cell.headroom + cell.image
-    y = aboveWater(scene.pond, x + cell.width / 2, y + feet) - feet
+    // A walker whose straight way crosses the house goes round its corner.
+    const toFeet = spot => ({ x: spot.x + cell.width / 2, y: spot.y + feet })
+    const [from, to] = [toFeet(door), toFeet(origin)]
+    if (crosses(houseGround(scene), from, to)) {
+      const { house } = scene
+      // Who is inside goes by the door; who only passes, round the corner.
+      const way = holds(houseGround(scene), to)
+        ? doorOf(scene)
+        : { x: house.x + house.width + 2 * HOUSE_MARGIN, y: house.y - 2 * HOUSE_MARGIN }
+      // Only the end at the gate keeps off the pond: lifting the door too would cross the wall.
+      const start = { x: from.x, y: aboveWater(scene.pond, from.x, from.y) }
+      const points = [start, way, to]
+      const point = pointAlong({ points, length: lengthOf(start, way) + lengthOf(way, to) }, inside)
+      x = point.x - cell.width / 2
+      y = point.y - feet
+    } else {
+      y = aboveWater(scene.pond, x + cell.width / 2, y + feet) - feet
+    }
   }
   const goesRight = (origin.x > door.x) === (phase === 'entrando')
 
@@ -1564,7 +1648,7 @@ const pileSpot = ({ home, side, solid, rooms, resting, isInside, isOnSide }) => 
  */
 export const productSpots = ({ scene, size, agents, previous = new Map(), resting = [] }) => {
   const sideOf = animalId => Math.round(CELLS[size].image * PILE_SHARE * (animalId === 'peacock' ? EASEL_GROWTH : 1))
-  const things = [scene.barn, scene.silo, orchardOf(scene), scene.sign, scene.pond, troughSpot(scene), ...stationsOf(scene)]
+  const things = [scene.barn, scene.silo, orchardOf(scene), scene.sign, scene.pond, troughSpot(scene), scene.house, ...stationsOf(scene)]
   const copies = copiesOf(scene, CELLS[size])
   const rooms = toolRooms(scene, CELLS[size])
   const isInside = spot => spot.x >= 0 && spot.x + spot.width <= scene.width
@@ -1632,7 +1716,7 @@ const placeTrough = scene => {
   const wanted = box(TROUGH.left, base - height, width, height)
 
   return clearOf(scene, wanted,
-    [scene.barn, scene.silo, orchardOf(scene), scene.pond, scene.sign, gate, ...stationsOf(scene)]) ?? wanted
+    [scene.barn, scene.silo, orchardOf(scene), scene.pond, scene.sign, scene.house, gate, ...stationsOf(scene)]) ?? wanted
 }
 
 /** Place of the water trough. It is kept even with no data, so nobody moves when the data arrives. */

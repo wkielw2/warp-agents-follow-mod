@@ -12,6 +12,8 @@ import {
   CELLS,
   FLAT_STATIONS,
   FOOTING,
+  HOUSE,
+  wayToBed,
   FRONT_FENCE,
   GLIDE_MS,
   HOLE_MS,
@@ -73,6 +75,8 @@ const MOD_NAME = "agentes-claude";
 const REFRESH_MS = 1000;
 // With only sleepers and fading holes on screen, one tick out of this many is enough.
 const CALM_TICKS = 3;
+// The board over the house with the sleeping sessions.
+const HOUSE_BOARD = { width: 104, height: 20, gap: 2 };
 // Past this many the farm only clutters, and laying them out no longer fits in a render.
 const MAX_PILES = 16;
 // The status line writes the usage at its own pace: there is no need to look every second.
@@ -178,7 +182,8 @@ const TEXTS = {
   mainSession: "Sesión principal",
   working: "trabajando",
   supervising: "supervisando",
-  stopping: "ha parado",
+  stopping: "sesión cerrada",
+  sleeping: "durmiendo",
   empty: "Sin agentes en ejecución. Aparecerán aquí al lanzarse desde cualquier sesión.",
   loading: "Leyendo agentes…",
   readError:
@@ -385,9 +390,10 @@ const mainRow = (main, { layout, palette, numberOf }) => {
     .gap(8)
     .items_center()
     .role("list_item")
-    .accessibility_label([TEXTS.mainSession, main.project, main.model && modelLabel(main.model)].filter(Boolean).join(", "))
+    .accessibility_label([TEXTS.mainSession, main.project, main.model && modelLabel(main.model), main.isAsleep && TEXTS.sleeping]
+      .filter(Boolean).join(", "))
     .when(numberOf({ sessionId: main.sessionId, id: MAIN_ID }) !== null, el => el.child(numberCell("", palette.muted).mr(-8)))
-    .child(statusIcon(`${key}-icon`, "running", palette).mr(-8))
+    .child(statusIcon(`${key}-icon`, main.isAsleep ? "idle" : "running", palette).mr(-8))
     .child(h_flex().flex_1().min_w(0).gap(8).items_center()
       .child(truncated(`${key}-name`, TEXTS.mainSession, palette.text).font_semibold())
       .when(Boolean(main.model) && !layout.modelOnSecondLine, el =>
@@ -562,7 +568,7 @@ const sheetPicture = ({ file, sheet, column, row }, side) => {
 
 // A box of fixed size, so a jumping or breathing animal never moves its label.
 const animalPicture = (animalId, context) => {
-  const { size, key, isMarked, pose, frame, motion, picture: look, motionFrame, palette, isStale, scenery, scale, sleep, facing, load, ripple, sink } = context;
+  const { size, key, isMarked, pose, frame, motion, picture: look, motionFrame, palette, isStale, scenery, scale, sleep, facing, load, ripple, sink, inBed } = context;
   const isSwimming = ripple !== null;
   const cell = CELLS[size];
   const sprite = SPRITES[size];
@@ -588,7 +594,7 @@ const animalPicture = (animalId, context) => {
     .flex_none()
     .w(cell.width)
     .h(height)
-    .when(!isSwimming, el =>
+    .when(!isSwimming && !inBed, el =>
       el.child(shadow({ width: cell.width, size: Math.round(sprite.shadow * scale), scenery })))
     .child(picture)
     .when(isMarked, el => el.child(highMark({ ...context, animalId, left, top, side })))
@@ -718,7 +724,7 @@ const bubbleOf = (agent, { size, slot, pose }, scene) => {
 // Pictures first, then labels and bubbles, so no number is ever covered.
 // Barn, silo and standing objects: they hide who is behind, and no bubble goes over them.
 const solidThings = (scene, copies) => [
-  { ...scene.barn, item: "granero" }, { ...scene.silo, item: "silo" },
+  { ...scene.barn, item: "granero" }, { ...scene.silo, item: "silo" }, { ...scene.house, item: "casa" },
   ...[...stationsOf(scene), ...copies].filter(station => !FLAT_STATIONS.has(station.item)),
 ].map(thing => ({ ...thing, ground: thing.y + thing.height * (FOOTING[thing.item] ?? FOOTING.station) }));
 
@@ -731,8 +737,9 @@ const pictureOf = ({ size, slot }) => ({
 
 const farmerCell = (farmer, context) => {
   const { size, slot } = context;
+  const isAtWork = farmer.status === "running" && !farmer.isAsleep;
   const doing = farmer.status !== "running" ? TEXTS.stopping
-    : farmer.isSupervising ? TEXTS.supervising : TEXTS.working;
+    : farmer.isAsleep ? TEXTS.sleeping : farmer.isSupervising ? TEXTS.supervising : TEXTS.working;
   const tokens = farmer.tokens === undefined ? null : `contexto ${formatExact(farmer.tokens)} tokens`;
 
   return gliding(v_flex())
@@ -743,7 +750,7 @@ const farmerCell = (farmer, context) => {
     .w(CELLS[size].width)
     .h(CELLS[size].headroom + CELLS[size].image)
     .items_center()
-    .tooltip([TEXTS.mainSession, farmer.project, doing, tokens, farmer.status === "running" && farmer.action]
+    .tooltip([TEXTS.mainSession, farmer.project, doing, tokens, isAtWork && farmer.action]
       .filter(Boolean).join(" · "))
     .child(animalPicture("farmer", { ...context, isMarked: false }));
 };
@@ -812,6 +819,17 @@ const overflowSign = (count, { sign, size, palette }) =>
     .items_center()
     .tooltip(counted(count, "agente más en la lista", "agentes más en la lista"))
     .child(plate(size, palette).h(sign.height).text_color(palette.muted).font_semibold().child(`+${count}`));
+
+const houseBoard = (count, { house, size, palette }) =>
+  v_flex()
+    .id("farm-house-board")
+    .absolute()
+    .left(Math.round(house.x + (house.width - HOUSE_BOARD.width) / 2))
+    .top(Math.round(house.y - HOUSE_BOARD.height - HOUSE_BOARD.gap))
+    .w(HOUSE_BOARD.width)
+    .items_center()
+    .tooltip(counted(count, "sesión durmiendo", "sesiones durmiendo"))
+    .child(plate(size, palette).h(HOUSE_BOARD.height).text_color(palette.muted).font_semibold().child(`${count} durmiendo`));
 
 const sceneImage = (file, { x, y, width, height }) =>
   image(`${SCENERY_DIR}/${file}`).absolute().left(Math.round(x)).top(Math.round(y))
@@ -1074,6 +1092,7 @@ const farmScene = (scene, { scenery, animals, overlays, signs, isGateOpen, copie
     .children([...stations, ...copies].filter(station => FLAT_STATIONS.has(station.item))
       .map(station => sceneImage(scenery.file(station.item), station)))
     .children(holes.map(hole => holePicture(hole, scenery)))
+    .child(sceneImage(scenery.file("casa"), scene.house))
     .children([...standing, ...perches, orchardTree, ...water, { ground: scene.barn.y + scene.barn.height * FOOTING.granero + 0.1, element: silo(scene.silo, { total, scenery }) },
       ...(painting ? [paintingPicture(painting, scenery)] : []),
       ...piles.map(pile => pilePicture(pile, scenery)), ...sidePosts(scene, scenery), ...animals]
@@ -1096,9 +1115,10 @@ const notice = text =>
 
 const listRows = (view, context) => {
   const { palette } = context;
+  // Two terminals may be on the same conversation: the list names it once.
   const mainOf = new Map(view.mains.map(main => [main.sessionId, main]));
-  // A session at work with no subagents still has its group.
-  const alone = view.mains
+  // A main session with no subagents still has its group.
+  const alone = [...mainOf.values()]
     .filter(main => !view.groups.some(group => group.sessionId === main.sessionId))
     .map(({ sessionId, project }) => ({ sessionId, project, shortId: sessionId.slice(0, 4), activeCount: 0, lines: [] }));
   const rows = [...view.groups, ...alone].flatMap((group, index) => [
@@ -1162,6 +1182,7 @@ export default class ClaudeAgents extends View {
     this.isFarm = modProps()?.granja === true;
     this.numbers = new Map();
     this.looks = new Map();
+    this.naps = new Map();
     this.places = { tierra: new Map(), agua: new Map() };
     this.life = new Map();
     this.farmers = new Map();
@@ -1263,7 +1284,10 @@ export default class ClaudeAgents extends View {
       const roots = await this.reader.findRoots(this.rootsOverride);
       const reading = await this.reader.scan(roots);
       // Only the farm has farmers: the pane reads nothing of the main sessions.
-      if (this.isFarm) reading.mains = await this.reader.scanMain(roots);
+      if (this.isFarm) {
+        reading.mains = await this.reader.scanMain(roots);
+        reading.open = await this.reader.scanOpen(roots);
+      }
 
       return reading;
     } catch {
@@ -1273,10 +1297,10 @@ export default class ClaudeAgents extends View {
   }
 
   // The view is kept with its time, so old data never ages into «sin actividad».
-  applyReading({ records, unreadable, mains = [] }) {
+  applyReading({ records, unreadable, mains = [], open = null }) {
     const isFirst = this.view === null;
     this.viewAt = Date.now();
-    this.view = buildView(records, this.viewAt, mains);
+    this.view = buildView(records, this.viewAt, mains, open);
     if (this.isFarm) this.syncFarm(this.viewAt, isFirst);
     this.unreadable = unreadable;
     this.hasFailed = false;
@@ -1305,8 +1329,10 @@ export default class ClaudeAgents extends View {
   // The farmers of the last reading, and the ones that have to walk out.
   farmersNow() {
     const inside = [...this.farmers.values()].filter(farmer => farmer.status === "running");
+    // The terminal is who the farmer is: `/clear` gives it another session.
     const picked = new Map(pickMains(inside.map(farmer => farmer.sessionId), this.view.mains)
-      .map(main => [main.sessionId, { ...main, id: MAIN_ID, status: "running" }]));
+      .map(main => [main.farmerId ?? main.sessionId,
+        { ...main, sessionId: main.farmerId ?? main.sessionId, id: MAIN_ID, status: "running" }]));
     for (const farmer of this.presentFarmers()) {
       if (!picked.has(farmer.sessionId)) picked.set(farmer.sessionId, { ...farmer, status: "stopped" });
     }
@@ -1320,7 +1346,7 @@ export default class ClaudeAgents extends View {
 
   forgetAbsent(present, farmers) {
     const keys = new Set([...present, ...farmers].map(agentKey));
-    for (const memory of [this.spots, this.drawn, this.glides]) {
+    for (const memory of [this.spots, this.drawn, this.glides, this.naps]) {
       for (const key of memory.keys()) if (!keys.has(key)) memory.delete(key);
     }
     // A dog that nobody draws any more cannot stop digging by itself.
@@ -1602,7 +1628,12 @@ export default class ClaudeAgents extends View {
       { things: solidThings(scene, copies), signs: hidden > 0 ? [scene.sign] : [], farmers });
     const bones = actors.filter(({ context }) => context.pose === "celebrate" && context.animalId === "dog")
       .map(({ context }) => bonePicture(context, scenery));
-    const signs = hidden > 0 ? [overflowSign(hidden, { sign: scene.sign, size, palette })] : [];
+    // Every sleeping session counts, also the ones that have no farmer.
+    const sleepers = this.view.mains.filter(main => main.isAsleep).length;
+    const signs = [
+      ...(hidden > 0 ? [overflowSign(hidden, { sign: scene.sign, size, palette })] : []),
+      houseBoard(sleepers, { house: scene.house, size, palette }),
+    ];
 
     const walkers = [
       ...agents.filter(agent => habitatOf(animalFor(agent.type).id) === "tierra"), ...farmers.map(({ agent }) => agent),
@@ -1825,6 +1856,63 @@ export default class ClaudeAgents extends View {
     return { agent, slot, context, isMoving, isResting: !motion, prop: motion?.prop ?? null, post: motion?.post ?? null };
   }
 
+  // Asleep, a farmer leaves its round, walks into the house and lies down in its bed; awake, it walks
+  // back to where it left it. Its own clock stops meanwhile, so the round goes on from that very spot.
+  // First seen asleep, it is in bed already.
+  tripOf(key, { isAsleep, scene, size, look, motionAt }) {
+    const time = this.farmTime();
+    const where = `${scene.width}x${scene.height}/${size}`;
+    const isNew = !this.naps.has(key);
+    const nap = this.naps.get(key) ?? { slept: 0, since: null, walked: 0, at: time, where };
+    this.naps.set(key, nap);
+    // A window of another size has its house and its rounds elsewhere.
+    const isMoved = nap.where !== where;
+    if (isMoved && nap.since !== null) {
+      nap.slept += time - nap.since;
+      nap.since = null;
+    }
+    if (isAsleep && nap.since === null) {
+      nap.since = time;
+      nap.walked = 0;
+    }
+    // A failed reading takes the clock back to the last one: nobody walks for that, nor afterwards.
+    const step = Math.max(0, time - nap.at) * HOUSE.speed / 1000;
+    Object.assign(nap, { at: Math.max(nap.at, time), where });
+    const clock = (nap.since ?? time) - nap.slept;
+    if (nap.since === null) return { clock, trip: null };
+    const left = motionAt(clock);
+    const cell = CELLS[size];
+    const way = wayToBed({ scene, size, look,
+      from: { x: left.x + cell.width / 2, y: left.y + cell.headroom + cell.image } });
+    nap.walked = isNew || isMoved ? way.length : Math.max(0, Math.min(way.length, nap.walked + (isAsleep ? step : -step)));
+    if (!isAsleep && nap.walked === 0) {
+      nap.slept += time - nap.since;
+      nap.since = null;
+
+      return { clock, trip: null };
+    }
+    const point = way.at(way.length > 0 ? nap.walked / way.length : 1);
+    const isInBed = isAsleep && nap.walked === way.length;
+    // In bed it is as wide as the house says, with its middle on the mattress.
+    const side = scene.house.width * HOUSE.side;
+    const height = cell.headroom + cell.image;
+
+    return { clock, trip: {
+      isInBed,
+      // Where it stands there: what a way in or out of the farm starts from.
+      stand: { ...left, x: point.x - cell.width / 2, y: point.y - height, ground: point.y },
+      spot: {
+        ...left,
+        x: point.x - cell.width / 2,
+        y: isInBed ? point.y + side / 2 - SLEEP_SINK - height : point.y - height,
+        ground: point.y,
+        scale: isInBed ? side / cell.image : left.scale,
+        facing: (point.dx > 0) === isAsleep ? "right" : "left",
+        isWorking: false,
+      },
+    } };
+  }
+
   // Walking between spots of the farm: there it hoes, or stands watching while agents work.
   farmerActor(farmer, { scene, size, palette, scenery }) {
     const key = agentKey(farmer);
@@ -1834,23 +1922,31 @@ export default class ClaudeAgents extends View {
     const look = this.looks.get(key) ?? FARMER_LOOKS[0];
     const number = FARMER_LOOKS.indexOf(look);
     const time = this.farmTime();
-    const motion = farmerMotion({ scene, size, time, slot: number });
+    const motionAt = at => farmerMotion({ scene, size, time: at, slot: number });
+    const { clock, trip } = this.tripOf(key,
+      { isAsleep: farmer.isAsleep === true, scene, size, look: number, motionAt });
+    const motion = trip?.spot ?? motionAt(clock);
+    const isAsleep = trip?.isInBed === true && phase === "dentro";
     const isLeaving = phase === "saliendo";
-    const origin = isLeaving ? this.spots.get(key) ?? motion : motion;
-    if (!isLeaving) this.spots.set(key, motion);
-    const moved = isTravelling ? travelSpot({ scene, size, habitat: "tierra", phase, share, origin }) : origin;
+    // In and out of the farm it walks: from and to the floor under its bed, not from the mattress.
+    const standing = trip?.stand ?? motion;
+    const origin = isLeaving ? this.spots.get(key) ?? standing : standing;
+    if (!isLeaving) this.spots.set(key, standing);
+    const moved = isTravelling ? travelSpot({ scene, size, habitat: "tierra", phase, share, origin }) : motion;
     const slot = isStill ? this.drawn.get(key) ?? moved : moved;
     if (!isStill) this.drawn.set(key, slot);
     const atStop = !isTravelling && motion.isWorking;
-    const gait = isStill || (atStop && farmer.isSupervising) ? "still" : atStop ? "work" : "walk";
-    const pose = gait === "still" ? "still" : "work";
+    const gait = isAsleep ? "sleep" : isStill || (atStop && farmer.isSupervising) ? "still" : atStop ? "work" : "walk";
+    const pose = gait === "still" || gait === "sleep" ? gait : "work";
     const anchor = [scene.width, scene.height, size, "farmer"].join("/");
     const context = {
       size,
       key,
       generation: this.generationOf(key, { anchor, time, x: slot.x, y: slot.y }),
       slot,
-      ground: slot.y + CELLS[size].headroom + CELLS[size].image,
+      // In bed it sorts by its mattress, not by the foot of its picture.
+      ground: trip && !isTravelling ? motion.ground : slot.y + CELLS[size].headroom + CELLS[size].image,
+      inBed: isAsleep,
       motion: gait,
       picture: look,
       scale: slot.scale,
@@ -1862,8 +1958,8 @@ export default class ClaudeAgents extends View {
       scenery,
       isStale: this.hasFailed,
       pose,
-      sleep: null,
-      motionFrame: isTravelling ? spriteFrame("walk", time, number) : motion.frame,
+      sleep: isAsleep ? sleepMotion(isStill ? 0 : time, number) : null,
+      motionFrame: isTravelling || trip ? spriteFrame("walk", time, number) : motion.frame,
       frame: 0,
     };
 

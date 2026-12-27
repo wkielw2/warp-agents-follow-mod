@@ -1,13 +1,16 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { MAIN_LINGER_MS, MAIN_MODEL_IDLE_MS, TOOL_IDLE_MS, buildView, isMainWorking, parseMainTail, pickMains }
+import { MAIN_LINGER_MS, MAIN_MODEL_IDLE_MS, TOOL_IDLE_MS, buildView, isMainWorking, parseMainTail, parseSessionEntry, pickMains }
   from '../agentes-claude/model.js'
 import { MAX_MAIN_SESSIONS, SCAN_BUDGET_MS, createReader } from '../agentes-claude/reader.js'
-import { CELLS, FARMER_LOOKS, assignVariants, farmerMotion, sceneOf } from '../agentes-claude/animales.js'
+import { CELLS, FARMER_LOOKS, HOUSE, bedOf, doorOf, gateOf, stationsOf, travelSpot, troughSpot, wayToBed, assignVariants,
+  farmerMotion, habitatOf, sceneOf, workMotion } from '../agentes-claude/animales.js'
 import { callOf, farmWindow, idOf, nodesOf, recordsOf } from './stubs/farm.js'
 
 const NOW = Date.parse('2026-01-15T12:00:00.000Z')
+// The margin of `animales.js` between the pane and the farm.
+const PAGE_MARGIN = 16
 const at = secondsAgo => new Date(NOW - secondsAgo * 1000).toISOString()
 
 const lines = (...entries) => entries.map(JSON.stringify).join('\n')
@@ -107,12 +110,12 @@ test('the view lists the main sessions at work apart from the subagents', () => 
   assert.equal(view.sessionCount, 1)
 })
 
-test('at most three farmers, and whoever is in keeps its place', () => {
-  const mains = ['a', 'b', 'c', 'd'].map((id, index) => ({ sessionId: id, lastTs: NOW - index }))
+test('at most four farmers, and whoever is in keeps its place', () => {
+  const mains = ['a', 'b', 'c', 'd', 'e'].map((id, index) => ({ sessionId: id, lastTs: NOW - index }))
 
-  const picked = pickMains(['d'], mains).map(one => one.sessionId)
+  const picked = pickMains(['e'], mains).map(one => one.sessionId)
 
-  assert.deepEqual(picked, ['d', 'a', 'b'])
+  assert.deepEqual(picked, ['e', 'a', 'b', 'c'])
 })
 
 const ROOT = '/home/demo/.claude/projects'
@@ -217,7 +220,7 @@ test('a farmer walks the ground inside the farm and stops to work', () => {
 })
 
 test('each farmer has a look and a round of its own', () => {
-  const looks = assignVariants(new Map(), ['a', 'b', 'c'].map(key => ({ key, animalId: 'farmer' })))
+  const looks = assignVariants(new Map(), ['a', 'b', 'c', 'd'].map(key => ({ key, animalId: 'farmer' })))
 
   assert.deepEqual([...looks.values()], FARMER_LOOKS)
   assert.notDeepEqual(walkOf(0)[0].x, walkOf(1)[0].x)
@@ -266,29 +269,206 @@ test('the list names the main session even with no subagents', () => {
   assert.doesNotMatch(list, /Sin agentes en ejecución/)
 })
 
-test('a farmer comes in by the gate, walks out when its session stops and is gone', t => {
+const openSession = (sessionId = 'sesion-demo', extra = {}) => ({ pid: 100, sessionId, cwd: '/demo/proyecto-demo', status: 'idle', ...extra })
+const readOpen = (app, mains, open) => app.applyReading({ records: [], unreadable: 0, mains, open })
+const phaseOfFarmer = app => app.phaseOf(app.presentFarmers()[0]).phase
+const spotOf = app => ['left', 'top'].map(name => callOf(farmersOf(drawn(app))[0], name)[0])
+
+test('a farmer sleeps while its session is open and only leaves when it is closed', t => {
   t.mock.timers.enable({ apis: ['Date'], now: NOW })
   const { app } = farmWindow()
-  read(app, [], [])
-  read(app, [], [farmMain()])
-  const count = () => farmersOf(drawn(app)).length
-  assert.equal(app.phaseOf(app.presentFarmers()[0]).phase, 'entrando')
-
+  readOpen(app, [], [])
+  readOpen(app, [farmMain()], [openSession('sesion-demo', { status: 'busy' })])
   t.mock.timers.tick(5000)
-  read(app, [], [farmMain({ isOpen: false, endedTs: Date.now() - 60000 })])
-  const whileLeaving = [app.phaseOf(app.presentFarmers()[0]).phase, count()]
-  t.mock.timers.tick(5000)
-  read(app, [], [])
+  readOpen(app, [], [openSession()])
+  const inside = phaseOfFarmer(app)
+  t.mock.timers.tick(3 * 3600000)
+  readOpen(app, [], [openSession()])
+  const [sleeper] = farmersOf(drawn(app))
+  assert.equal(inside, 'dentro')
+  assert.equal(phaseOfFarmer(app), 'dentro')
+  assert.match(callOf(sleeper, 'tooltip')[0], /durmiendo/)
+  assert.doesNotMatch(callOf(sleeper, 'tooltip')[0], /Ejecutando/)
+  assert.match(textOf(sleeper), /farmer-end\.png/)
 
-  assert.deepEqual(whileLeaving, ['saliendo', 1])
-  assert.equal(count(), 0)
+  readOpen(app, [], [])
+  assert.equal(phaseOfFarmer(app), 'saliendo')
+  t.mock.timers.tick(5000)
+  readOpen(app, [], [])
+  assert.equal(farmersOf(drawn(app)).length, 0)
 })
 
-test('at most three farmers are on the farm', () => {
-  const { app } = farmWindow()
-  read(app, [], ['a', 'b', 'c', 'd'].map(sessionId => farmMain({ sessionId })))
+const isSitting = app => textOf(farmersOf(drawn(app))[0]).includes('farmer-end.png')
+const boardOf = app => drawn(app).find(node => idOf(node) === 'farm-house-board')
+const busyOne = app => readOpen(app, [farmMain({ lastTs: Date.now() })], [openSession('sesion-demo', { status: 'busy' })])
+const walkUntil = (t, app, isThere) => {
+  for (let step = 0; step < 400 && !isThere(); step++) {
+    t.mock.timers.tick(250)
+    drawn(app)
+  }
+}
+const apart = ([x, y], [otherX, otherY]) => Math.hypot(x - otherX, y - otherY)
 
-  assert.equal(farmersOf(drawn(app)).length, 3)
+test('a farmer walks to its house to sleep and back to where it was when it wakes', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW })
+  const { app } = farmWindow()
+  busyOne(app)
+  drawn(app)
+  t.mock.timers.tick(5000)
+  busyOne(app)
+  const atWork = spotOf(app)
+  readOpen(app, [], [openSession()])
+  drawn(app)
+  t.mock.timers.tick(500)
+  assert.ok(!isSitting(app))
+  assert.ok(apart(spotOf(app), atWork) < 40, `${spotOf(app)} ${atWork}`)
+  walkUntil(t, app, () => isSitting(app))
+  const seated = spotOf(app)
+  assert.ok(isSitting(app))
+  t.mock.timers.tick(47000)
+  assert.ok(isSitting(app))
+  assert.deepEqual(spotOf(app), seated)
+
+  busyOne(app)
+  drawn(app)
+  t.mock.timers.tick(500)
+  // Getting up, the picture goes from lying on the mattress to standing on the floor.
+  assert.ok(apart(spotOf(app), seated) < 90, `${spotOf(app)} ${seated}`)
+  walkUntil(t, app, () => app.naps.values().next().value.since === null)
+  assert.ok(apart(spotOf(app), atWork) < 30, `${spotOf(app)} ${atWork}`)
+})
+
+const sleepingOnes = count => Array.from({ length: count }, (_, index) => openSession(`s${index}`, { pid: 100 + index }))
+const sceneNow = app => sceneOf(1058 + 2 * PAGE_MARGIN, 0, 488)
+
+test('whoever sleeps lies in a bed of the house, one each, with no shadow', () => {
+  const { app } = farmWindow()
+  readOpen(app, [], sleepingOnes(4))
+  const scene = sceneNow(app)
+  const farmers = farmersOf(drawn(app))
+  const pictures = farmers.map(farmer => nodesOf(farmer).filter(node => node.tag === 'image'))
+
+  assert.ok(farmers.every(farmer => textOf(farmer).includes('-end.png')))
+  assert.ok(pictures.every(images => images.every(image => !/sombra/.test(image.args[0]))))
+  assert.equal(new Set(farmers.map(farmer => `${callOf(farmer, 'left')[0]},${callOf(farmer, 'top')[0]}`)).size, 4)
+  assert.ok([0, 1, 2, 3].every(look => {
+    const { x, y } = bedOf(scene, look)
+
+    return farmers.some(farmer => Math.abs(callOf(farmer, 'left')[0] + CELLS.big.width / 2 - x) <= 1
+      && callOf(farmer, 'top')[0] < y)
+  }))
+  assert.match(textOf(drawn(app)), /casa-(dia|noche)/)
+})
+
+test('the house takes the front left corner and nothing else stands in it', () => {
+  for (const scene of [sceneOf(900, 841, 500), sceneOf(1062, 841, 640), sceneOf(1512, 841, 850)]) {
+    const { house } = scene
+    const overlaps = thing => thing.x < house.x + house.width && house.x < thing.x + thing.width
+      && thing.y < house.y + house.height && house.y < thing.y + thing.height
+    const things = [...stationsOf(scene), troughSpot(scene), scene.barn, scene.silo, scene.pond, scene.sign, gateOf(scene)]
+
+    assert.ok(house.x < 20 && house.y + house.height > scene.height - 30)
+    assert.deepEqual(things.filter(overlaps), [], `${scene.width}`)
+    assert.equal(HOUSE.beds.length, 4)
+  }
+})
+
+test('the board over the house says how many sessions sleep, beyond the four beds too', () => {
+  const { app } = farmWindow()
+  readOpen(app, [], [])
+  assert.match(textOf(boardOf(app)), /0 durmiendo/)
+  readOpen(app, [], sleepingOnes(6))
+
+  assert.match(textOf(boardOf(app)), /6 durmiendo/)
+  assert.equal(callOf(boardOf(app), 'tooltip')[0], '6 sesiones durmiendo')
+})
+
+test('after /clear the same terminal keeps its farmer', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW })
+  const { app } = farmWindow()
+  readOpen(app, [], [])
+  readOpen(app, [], [openSession('antes')])
+  t.mock.timers.tick(5000)
+  readOpen(app, [], [openSession('despues')])
+
+  assert.equal(app.presentFarmers().length, 1)
+  assert.equal(phaseOfFarmer(app), 'dentro')
+})
+
+test('with the registry of sessions, only the open ones have a farmer', () => {
+  const view = buildView([], NOW, [main('cerrada'), main('abierta', { isOpen: false })],
+    [openSession('abierta'), openSession('nueva', { pid: 101, cwd: '/demo/nueva' })])
+
+  assert.deepEqual(view.mains.map(one => [one.sessionId, one.farmerId, one.isAsleep, one.project]),
+    [['abierta', 'pid-100', true, 'proyecto-demo'], ['nueva', 'pid-100'.replace('100', '101'), true, 'nueva']])
+})
+
+test('an idle session supervising its agents stays awake', () => {
+  const view = buildView([record('uno')], NOW, [main('uno')], [openSession('uno')])
+
+  assert.deepEqual(view.mains.map(one => [one.isAsleep, one.isSupervising]), [[false, true]])
+})
+
+test('whoever is at work has a farmer before a sleeper who was already there', () => {
+  const sleepers = ['a', 'b', 'c'].map(sessionId => ({ sessionId, farmerId: sessionId, isAsleep: true }))
+  const picked = pickMains(['a', 'b', 'c'], [...sleepers, { sessionId: 'd', farmerId: 'd', isAsleep: false }])
+
+  assert.equal(picked[0].sessionId, 'd')
+})
+
+const HOME = '/home/demo/.claude'
+const START = 'Sun Dec 27 10:07:59 2026'
+const entry = (pid, extra = {}) => JSON.stringify({
+  pid, sessionId: `s${pid}`, cwd: `/demo/${pid}`, kind: 'interactive', status: 'idle', procStart: START, name: 'secreto', ...extra,
+})
+const registry = (files, alive) => {
+  const calls = []
+  const state = { files, alive, psCode: null }
+  const exec = async (command, args) => {
+    const name = command.split('/').at(-1)
+    calls.push([name, ...args])
+    if (name === 'find') {
+      return { code: 0, stderr: '', stdout: Object.keys(state.files).map(file => `${state.stamp ?? 100}\t300\t${HOME}/sessions/${file}\n`).join('') }
+    }
+    if (name === 'env') {
+      if (state.psCode !== null) return { code: state.psCode, stdout: '', stderr: 'denied' }
+      const stdout = Object.entries(state.alive).map(([pid, started]) => `  ${pid} ${started}    \n`).join('')
+
+      return { code: stdout ? 0 : 1, stdout, stderr: '' }
+    }
+
+    return { code: 0, stderr: '', stdout: state.files[args.at(-1).split('/').at(-1)] }
+  }
+  const reader = createReader({ exec, exists: async () => true, readdir: async () => [], home: '/home/demo' })
+
+  return { calls, state, open: () => reader.scanOpen([`${HOME}/projects`]) }
+}
+
+test('only the open interactive sessions come out of the registry, with nothing else of theirs', async () => {
+  const { open, calls } = registry({
+    '1.json': entry(1), '2.json': entry(2), '3.json': entry(3), '4.json': entry(4, { kind: 'bg' }),
+    '1.abc.key': 'clave', '5.json': 'roto',
+  }, { 1: START, 3: 'Sun Dec 27 11:00:00 2026', 4: START })
+
+  assert.deepEqual(await open(), [{ pid: 1, sessionId: 's1', cwd: '/demo/1', status: 'idle' }])
+  assert.ok(calls.every(call => !call.some(arg => arg.endsWith('.key'))))
+})
+
+test('a failed check of the processes keeps the sessions known, and none alive means all closed', async () => {
+  const { open, state } = registry({ '1.json': entry(1) }, { 1: START })
+  const first = await open()
+  state.psCode = 2
+  assert.deepEqual(await open(), first)
+  state.psCode = null
+  state.alive = {}
+  assert.deepEqual(await open(), [])
+})
+
+test('at most four farmers are on the farm', () => {
+  const { app } = farmWindow()
+  read(app, [], ['a', 'b', 'c', 'd', 'e'].map(sessionId => farmMain({ sessionId })))
+
+  assert.equal(farmersOf(drawn(app)).length, 4)
 })
 
 test('a paused farm keeps its farmer where it is', () => {
@@ -370,4 +550,291 @@ test('only the model names a tool and only the answer to it closes it', () => {
   const running = said('tool_use', [toolUse()])
   const fakeAnswer = { type: 'progress', timestamp: at(5), message: { content: [{ type: 'tool_result', tool_use_id: 't1' }] } }
   assert.equal(parseMainTail(lines(prompt(), running, fakeAnswer)).isToolPending, true)
+})
+
+test('an entry with an impossible pid or a session that is not a text is not a terminal', () => {
+  const parse = extra => parseSessionEntry(entry(7, extra))
+  assert.ok(parse())
+  for (const extra of [{ pid: 99999999999 }, { sessionId: 123 }, { sessionId: ['a'] }]) {
+    assert.equal(parse(extra), null, JSON.stringify(extra))
+  }
+})
+
+test('a change within the same second is seen, and a half written entry keeps the last one', async () => {
+  const { open, state, calls } = registry({ '1.json': entry(1, { status: 'busy' }) }, { 1: START })
+  await open()
+  assert.ok(calls[0].includes('%Fm%t%z%t%N'))
+  state.stamp = '100.000000002'
+  state.files['1.json'] = entry(1)
+  assert.equal((await open())[0].status, 'idle')
+  state.stamp = '100.000000003'
+  state.files['1.json'] = '{"pid":1,'
+  assert.equal((await open())[0].status, 'idle')
+})
+
+test('two terminals on the same conversation are listed once', () => {
+  const { app } = farmWindow()
+  readOpen(app, [], [openSession('igual'), openSession('igual', { pid: 101 })])
+
+  assert.equal(farmersOf(drawn(app)).length, 2)
+  assert.equal(listOf(app).filter(node => idOf(node) === 'main-igual').length, 1)
+})
+
+// A working farmer that has been on its round a while, before being sent to bed.
+const atWorkThenIdle = t => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW })
+  const { app } = farmWindow()
+  busyOne(app)
+  drawn(app)
+  t.mock.timers.tick(5000)
+  busyOne(app)
+  const atWork = spotOf(app)
+  readOpen(app, [], [openSession()])
+  drawn(app)
+
+  return { app, atWork }
+}
+// Positions of the farmer, one each 100 ms.
+const framesFor = (t, app, ms) => Array.from({ length: ms / 100 }, () => {
+  t.mock.timers.tick(100)
+
+  return spotOf(app)
+})
+const STEP = HOUSE.speed / 10 + 1
+
+test('woken half way it goes back the way it came, and sent to bed again it goes on without a jump', t => {
+  const { app } = atWorkThenIdle(t)
+  const going = [spotOf(app), ...framesFor(t, app, 1000)]
+
+  busyOne(app)
+  drawn(app)
+  const back = framesFor(t, app, 500)
+  readOpen(app, [], [openSession()])
+  drawn(app)
+  const again = framesFor(t, app, 500)
+
+  assert.ok(!isSitting(app))
+  assert.ok(apart(back.at(-1), going[5]) <= 1, `${back.at(-1)} ${going[5]}`)
+  assert.ok(apart(again.at(-1), going.at(-1)) <= 1, `${again.at(-1)} ${going.at(-1)}`)
+  const all = [...going, ...back, ...again]
+  assert.ok(all.every((spot, index) => index === 0 || apart(spot, all[index - 1]) <= STEP))
+  walkUntil(t, app, () => isSitting(app))
+  assert.ok(isSitting(app))
+})
+
+test('a pause half way to bed holds the farmer, and the walk ends after it', t => {
+  const { app } = atWorkThenIdle(t)
+  framesFor(t, app, 1000)
+  const cx = { notify: () => {} }
+  app.togglePause(cx)
+  const held = spotOf(app)
+
+  t.mock.timers.tick(60000)
+  assert.deepEqual(spotOf(app), held)
+  assert.ok(!isSitting(app))
+  app.togglePause(cx)
+  walkUntil(t, app, () => isSitting(app))
+
+  assert.ok(isSitting(app))
+})
+
+// Where the picture of whoever lies in a bed goes on the screen.
+const lyingAt = (scene, look) => {
+  const { x, y } = bedOf(scene, look)
+  const side = scene.house.width * HOUSE.side
+
+  return [x - CELLS.big.width / 2, y + side / 2 - 3 - CELLS.big.headroom - CELLS.big.image]
+}
+
+test('a window of another size finds the sleeper in the bed of the new house', () => {
+  const { app } = farmWindow()
+  readOpen(app, [], [openSession()])
+  const first = app.paneSize
+  drawn(app)
+
+  for (const paneSize of [{ width: 1920, height: 1000 }, first]) {
+    const before = spotOf(app)
+    app.paneSize = paneSize
+    const bed = lyingAt(sceneOf(...app.farmSize()), 0)
+
+    assert.notDeepEqual(spotOf(app), before)
+    assert.ok(apart(spotOf(app), bed) <= 1, `${spotOf(app)} ${bed}`)
+    assert.ok(isSitting(app))
+  }
+})
+
+test('a window resized while a farmer walks back to work does not leave it on its way to the house', t => {
+  const { app } = atWorkThenIdle(t)
+  walkUntil(t, app, () => isSitting(app))
+  busyOne(app)
+  drawn(app)
+  framesFor(t, app, 500)
+
+  app.paneSize = { width: 1920, height: 1000 }
+  drawn(app)
+
+  assert.equal(app.naps.values().next().value.since, null)
+})
+
+test('closing a sleeping session takes its farmer and its place on the board', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW })
+  const { app } = farmWindow()
+  readOpen(app, [], [openSession()])
+  drawn(app)
+  const feet = app.spots.values().next().value
+
+  readOpen(app, [], [])
+
+  assert.equal(phaseOfFarmer(app), 'saliendo')
+  assert.match(textOf(boardOf(app)), /0 durmiendo/)
+  assert.ok(!isSitting(app))
+  // It gets up where its bed is: standing on the floor under it.
+  assert.ok(apart(spotOf(app), [feet.x, feet.y]) <= 1, `${spotOf(app)} ${feet.x},${feet.y}`)
+  t.mock.timers.tick(5000)
+  readOpen(app, [], [])
+  assert.equal(farmersOf(drawn(app)).length, 0)
+  assert.equal(app.naps.size, 0)
+})
+
+const insideOf = ({ x, y, width, height }, spot) => spot.x > x + 1 && spot.x < x + width - 1 && spot.y > y + 1 && spot.y < y + height - 1
+
+test('closing a sleeping session takes the farmer out by the side of the door, not over a wall', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW })
+  const { app } = farmWindow()
+  readOpen(app, [], [openSession()])
+  drawn(app)
+  const scene = sceneOf(...app.farmSize())
+  const { house } = scene
+  readOpen(app, [], [])
+  const feet = () => {
+    const [left, top] = spotOf(app)
+
+    return { x: left + CELLS.big.width / 2, y: top + CELLS.big.headroom + CELLS.big.image }
+  }
+  const walk = []
+  while (farmersOf(drawn(app)).length > 0 && walk.length < 100) {
+    walk.push(feet())
+    t.mock.timers.tick(50)
+  }
+
+  // Where each step out of the house goes through its wall.
+  const exits = walk.flatMap((spot, index) => {
+    const last = walk[index - 1]
+    if (!last || !insideOf(house, last) || insideOf(house, spot)) return []
+    const part = Math.min(1, (house.x + house.width - 1 - last.x) / (spot.x - last.x))
+
+    return [{ x: last.x + (spot.x - last.x) * part, y: last.y + (spot.y - last.y) * part }]
+  })
+
+  assert.ok(exits.length > 0)
+  const door = { x: house.x + house.width, y: doorOf(scene).y }
+  assert.ok(exits.every(exit => apart([exit.x, exit.y], [door.x, door.y]) <= house.height * 0.12),
+    `sale por ${JSON.stringify(exits)} y la puerta está en ${JSON.stringify(door)}`)
+})
+
+const roundSpots = (scene, slot) => Array.from({ length: 60 }, (_, step) =>
+  farmerMotion({ scene, size: 'big', time: step * 4700, slot }))
+const feetInside = (scene, spots) => spots.filter(spot => insideOf(scene.house, feetOf(spot)))
+
+test('no round and no way in or out of the farm goes through the house', () => {
+  for (const scene of [sceneOf(900, 841, 500), sceneOf(1470, 841), sceneOf(1512, 841, 850)]) {
+    for (const slot of [0, 1, 2, 3]) {
+      const spots = roundSpots(scene, slot)
+      const travel = spots.flatMap(origin => ['entrando', 'saliendo'].flatMap(phase => Array.from({ length: 11 }, (_, step) =>
+        travelSpot({ scene, size: 'big', habitat: 'tierra', phase, share: step / 10, origin }))))
+
+      assert.deepEqual(feetInside(scene, spots), [], `${scene.width}/${slot}`)
+      assert.deepEqual(feetInside(scene, travel), [], `${scene.width}/${slot}`)
+    }
+  }
+})
+
+const LAND = ['pig', 'monkey', 'squirrel', 'peacock', 'dog', 'horse', 'rabbit', 'chick']
+const roundsInHouse = scene => LAND.filter(animalId => feetInside(scene, Array.from({ length: 220 }, (_, step) =>
+  workMotion({ scene, size: 'big', animalId, time: step * 900, number: 1, lane: 0 }))).length > 0)
+
+test('no land animal goes into the house on its round', () => {
+  assert.ok(LAND.every(animalId => habitatOf(animalId) === 'tierra'))
+  for (const scene of [sceneOf(900, 841, 500), sceneOf(1470, 841), sceneOf(1512, 841, 850)]) {
+    assert.deepEqual(roundsInHouse(scene), [], `${scene.width}`)
+  }
+})
+
+test('no land animal goes into the house on its round also with a small house', () => {
+  assert.deepEqual(roundsInHouse(sceneOf(700, 600, 330)), [])
+})
+
+// The points of the way to bed before its last stretch, from the door in, that fall in the house.
+const throughWalls = scene => [0, 1, 2, 3].flatMap(look => roundSpots(scene, look).flatMap(spot => {
+  const way = wayToBed({ scene, size: 'big', from: feetOf(spot), look })
+  const [door, bed] = [doorOf(scene), bedOf(scene, look)]
+  const inHouse = way.length - Math.hypot(bed.x - door.x, bed.y - door.y) - 2
+
+  return Array.from({ length: 51 }, (_, step) => way.at(step / 50))
+    .filter((point, step) => way.length * step / 50 < inHouse && insideOf(scene.house, point))
+}))
+
+test('the way to bed goes round to the door', () => {
+  for (const scene of [sceneOf(900, 841, 500), sceneOf(1470, 841), sceneOf(1512, 841, 850)]) {
+    assert.equal(throughWalls(scene).length, 0, `${scene.width}`)
+  }
+})
+
+test('the way to bed goes round to the door also with a small house', () => {
+  for (const scene of [sceneOf(700, 600, 330), sceneOf(620, 841, 500), sceneOf(420, 841, 500)]) {
+    assert.equal(throughWalls(scene).length, 0, `ancho de casa ${Math.round(scene.house.width)}`)
+  }
+})
+
+test('in a narrow window the house, its beds and its door stay inside the farm', () => {
+  for (const scene of [sceneOf(360, 841, 400), sceneOf(420, 841, 500), sceneOf(620, 420)]) {
+    const { house } = scene
+
+    assert.ok(house.x >= 0 && house.y >= scene.horizon && house.x + house.width <= scene.width && house.y + house.height <= scene.height)
+    assert.ok([0, 1, 2, 3].every(look => insideOf(house, bedOf(scene, look))))
+    assert.ok(doorOf(scene).x > house.x + house.width && doorOf(scene).x < scene.width)
+  }
+})
+
+test('a failed reading does not get the sleeper out of its bed', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW })
+  const { app } = farmWindow()
+  readOpen(app, [], [openSession()])
+  drawn(app)
+  t.mock.timers.tick(1000)
+  drawn(app)
+
+  app.hasFailed = true
+
+  assert.ok(isSitting(app))
+})
+
+test('without a registry of sessions there is nothing to say, so the transcripts decide', async () => {
+  const reader = createReader({ exec: async () => assert.fail('no program'), exists: async () => false,
+    readdir: async () => [], home: '/home/demo' })
+
+  assert.equal(await reader.scanOpen([`${HOME}/projects`]), null)
+})
+
+test('a read of the registry past the budget keeps the sessions known and launches nothing', async () => {
+  let time = 0
+  const calls = []
+  const reader = createReader({
+    exec: async command => {
+      const name = command.split('/').at(-1)
+      calls.push(name)
+      const stdout = { find: `100\t300\t${HOME}/sessions/1.json\n`, head: entry(1), env: `1 ${START}\n` }[name] ?? ''
+
+      return { code: 0, stderr: '', stdout }
+    },
+    exists: async () => true, readdir: async () => [], home: '/home/demo', now: () => time,
+  })
+  await reader.scan([`${HOME}/projects`])
+  const known = await reader.scanOpen([`${HOME}/projects`])
+  const before = calls.length
+  time = SCAN_BUDGET_MS + 1
+
+  assert.equal(known.length, 1)
+  assert.deepEqual(await reader.scanOpen([`${HOME}/projects`]), known)
+  assert.equal(calls.length, before)
 })

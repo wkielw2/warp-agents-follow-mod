@@ -904,8 +904,45 @@ def turtle(pose, t):
 
 # ------------------------------------------------------------------ farmer
 
+def lying_farmer(shirt, band):
+    """Asleep on its back, head to the left, under a blanket of its own colour; the hat rests on its feet.
+    It is built for the camera of the house: along x from head to feet, around the origin."""
+    skin, hair, dark, straw, weave = "#f2bf96", "#6b4226", "#33211c", "#edc65c", "#d3a63d"
+    spot = lambda x, y, z: Vector((x, y, z))  # not `at`, which mirrors: here x runs to the right
+    head = Frame(spot(-0.72, 0, 0.27))
+    # The face looks up, tipped towards the camera; the crown of the head points to the left.
+    face_on = Vector((0.0, -0.6, 0.8)).normalized()
+    crown_on = Vector((-1.0, 0.0, 0.0))
+    # A frame looks along -X (see `at`), so its first axis is the face turned round.
+    head.rotation = Matrix((-face_on, crown_on.cross(-face_on), crown_on)).transposed().to_quaternion()
+    face = Blob([ball(head(0, 0, 0), (0.3, 0.32, 0.3), skin, head.rotation),
+                 ball(head(0.29, 0, -0.05), 0.065, "#eda57f")], voxel=0.018)
+    scalp = Blob([ball(head(-0.09, 0, 0.07), (0.29, 0.34, 0.28), hair, head.rotation)],
+                 paints=[ball(head(0.26, 0, -0.06), (0.23, 0.3, 0.26), skin, head.rotation)], voxel=0.018)
+    items = [face, scalp]
+    items += eyes(head, "sleep", 0.26, 0.12, 0.02, 0.07, spread=0.35)
+    items += cheeks(head, 0.23, 0.2, -0.09, 0.05, "#ee8f7c")
+    items.append(Blob([limb([head(0.27, -0.07, -0.14), head(0.3, 0, -0.16), head(0.27, 0.07, -0.14)], 0.013, dark)],
+                      voxel=0.008, smooth=1))
+    # The body under the blanket, the fold of the sheet at the chest and both hands on it.
+    items.append(Blob([ball(spot(-0.18, 0, 0.1), (0.36, 0.4, 0.27), shirt), ball(spot(0.34, 0, 0.08), (0.52, 0.37, 0.22), shirt),
+                       ball(spot(0.82, 0, 0.1), (0.2, 0.32, 0.2), shirt)], voxel=0.025, smooth=4))
+    items.append(Blob([limb([spot(-0.4, -0.36, 0.12), spot(-0.42, 0, 0.36), spot(-0.4, 0.36, 0.12)], 0.065, "#fffaf0")],
+                      voxel=0.016, smooth=2))
+    for side in (1, -1):
+        items.append(Solid(ball(spot(-0.22, 0.13 * side, 0.37), 0.075, skin), rough=0.7))
+    tip = turn((0, 1, 0), 12)
+    items.append(Solid(ball(spot(0.66, -0.04, 0.33), (0.34, 0.36, 0.035), straw, tip), rough=0.9))
+    items.append(Blob([ball(spot(0.66, -0.04, 0.42), (0.2, 0.21, 0.13), straw, tip)],
+                      paints=[ball(spot(0.66, -0.04, 0.37), (0.27, 0.27, 0.045), band, tip)], voxel=0.016, smooth=3))
+    return items
+
+
 def farmer(pose, t, shirt="#d9483b", band="#d9483b"):
-    """The person of the main session: walks, or hoes the ground. Nothing of it reaches under z = 0."""
+    """The person of the main session: walks, hoes the ground or sleeps in a bed. Standing, nothing
+    of it reaches under z = 0."""
+    if pose == "sleep":
+        return lying_farmer(shirt, band)
     skin, denim, deep, boot = "#f2bf96", "#3f6fa8", "#2f5380", "#5e3a22"
     hair, dark, wood, metal = "#6b4226", "#33211c", "#b5773c", "#aab4bd"
     walking, working = pose == "walk", pose == "work"
@@ -980,8 +1017,9 @@ def farmer(pose, t, shirt="#d9483b", band="#d9483b"):
     return items
 
 
-# Shirt and hat ribbon of each farmer: the mod shows up to three.
-FARMERS = {"farmer": ("#d9483b", "#d9483b"), "farmerb": ("#f4f1e6", "#2f8a50"), "farmerc": ("#8e5bbd", "#8e5bbd")}
+# Shirt and hat ribbon of each farmer: the mod shows up to four.
+FARMERS = {"farmer": ("#d9483b", "#d9483b"), "farmerb": ("#f4f1e6", "#2f8a50"), "farmerc": ("#8e5bbd", "#8e5bbd"),
+           "farmerd": ("#e8892b", "#2f6fa8")}
 
 ANIMALS = {
     "octopus": octopus, "bee": bee, "owl": owl, "pig": pig, "monkey": monkey, "dog": dog, "peacock": peacock,
@@ -993,7 +1031,7 @@ ANIMALS.update({name: (lambda pose, t, shirt=shirt, band=band: farmer(pose, t, s
 # Share of the picture each one fills, so a chick does not look as big as a horse.
 FILL = {"horse": 1.0, "peacock": 1.0, "dog": 0.95, "pig": 0.95, "monkey": 0.98, "octopus": 1.0, "turtle": 1.0,
         "owl": 1.0, "penguin": 0.92, "squirrel": 0.96, "rabbit": 0.92, "bee": 1.0, "chick": 0.84, "chickb": 0.84,
-        "farmer": 1.0, "farmerb": 1.0, "farmerc": 1.0}
+        "farmer": 1.0, "farmerb": 1.0, "farmerc": 1.0, "farmerd": 1.0}
 
 
 def loads():

@@ -15,10 +15,10 @@ SHEETS = {
 }
 # Land animals stand on their lowest paw: clear rows kept under it when walking and working.
 GROUNDED = ("pig", "dog", "horse", "monkey", "peacock", "squirrel", "rabbit", "chick", "chickb",
-            "farmer", "farmerb", "farmerc")
+            "farmer", "farmerb", "farmerc", "farmerd")
 BASELINE = 3
-# Who only walks and works, so has no sheet of endings.
-NO_END = ("farmer", "farmerb", "farmerc")
+# Who has no celebration: its sheet of endings only holds the sleeping picture.
+NO_CHEER = ("farmer", "farmerb", "farmerc", "farmerd")
 # Who has a picture of its own at rest, and its column of the end sheet (both rows, one each way).
 PERCHED = ("owl",)
 PERCH_COLUMN = 7
@@ -51,8 +51,8 @@ def grounded(picture):
 def pack(frames, name, target):
     margin = (CELL - FRAME) // 2
     for suffix, (columns, rows, motions, sleep) in SHEETS.items():
-        if suffix and name in NO_END:
-            continue
+        if suffix and name in NO_CHEER:
+            motions = {}
         sheet = numpy.zeros((rows * CELL, columns * CELL, 4), dtype=numpy.float32)
         for file, column, row in cells(name, motions, sleep):
             # Blender counts rows from the bottom.

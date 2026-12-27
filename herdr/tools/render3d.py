@@ -16,8 +16,9 @@ import numpy
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "granja3d"))
 sys.dont_write_bytecode = True
 
+from mathutils import Vector
 import lib  # noqa: E402
-from hojas import NO_END, PERCHED, pack  # noqa: E402
+from hojas import NO_CHEER, PERCHED, pack  # noqa: E402
 from animales import ANIMALS, FILL, loads  # noqa: E402
 
 SIZE = 144
@@ -55,14 +56,28 @@ def shoot(items, path, size, centre, low, scale):
     lib.clear(objects)
 
 
+def shoot_in_bed(items, path, size):
+    """A sleeper as the camera of the house sees it, the middle of its mattress in the middle."""
+    view = lib.view_vector(0.0, lib.BED_ELEVATION)
+    up = view.to_track_quat("Z", "Y") @ Vector((0, 1, 0))
+    objects = lib.build(items)
+    lib.aim(view, 0.0, up.z * 0.12, lib.BED_PICTURE)
+    lib.render(path, size, size)
+    lib.clear(objects)
+
+
 def render_animal(name, folder, sample):
     animal = ANIMALS[name]
-    ends = name not in NO_END
+    ends = name not in NO_CHEER
     centre, low, scale, _ = framing(animal, ends)
     scale /= FILL[name]
     if sample:
-        for index, (pose, t) in enumerate(SAMPLE_POSES if ends else SAMPLE_POSES[:3]):
-            shoot(animal(pose, t), os.path.join(folder, f"{name}-{index}.png"), SIZE * 2, centre, low, scale)
+        for index, (pose, t) in enumerate(SAMPLE_POSES if ends else (*SAMPLE_POSES[:3], SAMPLE_POSES[-1])):
+            path = os.path.join(folder, f"{name}-{index}.png")
+            if pose == "sleep" and not ends:
+                shoot_in_bed(animal(pose, t), path, SIZE * 2)
+            else:
+                shoot(animal(pose, t), path, SIZE * 2, centre, low, scale)
         return
     with tempfile.TemporaryDirectory() as frames:
         for pose, (prefix, count) in motions_of(ends).items():
@@ -70,8 +85,11 @@ def render_animal(name, folder, sample):
                 base = os.path.join(frames, f"{name}-{prefix}{index:02d}")
                 shoot(animal(pose, index / count), f"{base}.png", SIZE, centre, low, scale)
                 lib.write_pixels(f"{base}r.png", lib.read_pixels(f"{base}.png")[:, ::-1, :])
+        sleeping = os.path.join(frames, f"{name}-zz.png")
         if ends:
-            shoot(animal("sleep", 0), os.path.join(frames, f"{name}-zz.png"), SIZE, centre, low, scale)
+            shoot(animal("sleep", 0), sleeping, SIZE, centre, low, scale)
+        else:
+            shoot_in_bed(animal("sleep", 0), sleeping, SIZE)
         if name in PERCHED:
             path = os.path.join(frames, f"{name}-q.png")
             shoot(animal("perch", 0), path, SIZE, centre, low, scale)

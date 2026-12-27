@@ -1,11 +1,15 @@
 // Reads the subagent files of Claude Code, only what changed. It does not import
 // `herdr`: the effects are injected, so it also runs in `node --test`.
-import { USAGE_FILE_LIMIT, WINDOW_MIN, parseHead, parseMainTail, parseMeta, parseTail, parseUsage } from './model.js'
+import { USAGE_FILE_LIMIT, WINDOW_MIN, parseHead, parseMainTail, parseMeta, parseSessionEntry, parseTail, parseUsage } from './model.js'
 
 const FIND = '/usr/bin/find'
 const STAT = '/usr/bin/stat'
 const HEAD = '/usr/bin/head'
 const TAIL = '/usr/bin/tail'
+const ENV = '/usr/bin/env'
+const PS = '/bin/ps'
+// The registry writes the start of a process in UTC and in the C locale: `ps` has to say it alike.
+const PS_AS_THE_REGISTRY = ['LC_ALL=C', 'TZ=UTC', PS, '-o', 'pid=,lstart=', '-p']
 /** A program that has not ended by then is given up. */
 export const EXEC_TIMEOUT_MS = 2000
 /** A scan launches no more programs after this long: what is left waits for the next one. */
@@ -24,6 +28,12 @@ const CLAUDE_FOLDER = /^\.claude(-.+)?$/
 const AGENT_FILE = /^(.*)\/agent-([^/]+?)(\.meta\.json|\.jsonl)$/
 const SESSION_FOLDER = /\/([^/]+)\/subagents\//
 const MAIN_FILE = /\/([\w-]+)\.jsonl$/
+// Only `<pid>.json`: the keys that lie beside them are never opened.
+const SESSION_FILE = /\/(\d+)\.json$/
+// The fraction of the second too: `busy` and `idle` take the same room, so the size says nothing.
+const SESSION_STAT = '%Fm%t%z%t%N'
+const SESSION_STAT_LINE = /^([\d.]+)\t(\d+)\t(.*)$/s
+const PS_LINE = /^\s*(\d+)\s+(.*?)\s*$/
 const STAT_LINE = /^(\d+)\t(\d+)\t(.*)$/s
 // A parent id builds a path, so it may not leave the folder of its child.
 const SAFE_ID = /^[\w-]+$/
@@ -72,6 +82,8 @@ export const createReader = ({ exec, exists, readdir, home, now = Date.now }) =>
   const cache = new Map()
   const usageCache = new Map()
   const mainCache = new Map()
+  const openCache = new Map()
+  let openKnown = null
   const execTimed = (command, args) => exec(command, args, { timeout: EXEC_TIMEOUT_MS })
   let deadline = Infinity
 
@@ -351,5 +363,68 @@ export const createReader = ({ exec, exists, readdir, home, now = Date.now }) =>
       .map(({ sessionId, cwd, turn }) => ({ sessionId, cwd: cwd ?? '', ...turn }))
   }
 
-  return { findRoots, scan, scanMain, readUsage }
+  // The processes alive among these, or null when it cannot be told.
+  const startsOf = async pids => {
+    const { code, stdout, stderr } = await execTimed(ENV, [...PS_AS_THE_REGISTRY, pids.join(',')])
+    // `ps` ends with 1 and says nothing when none of them is alive.
+    if (code !== 0 && !(code === 1 && !stderr)) return null
+
+    return new Map(stdout.split('\n').flatMap(line => {
+      const [, pid, started] = PS_LINE.exec(line) ?? []
+
+      return pid ? [[Number(pid), started.replace(/\s+/g, ' ')]] : []
+    }))
+  }
+
+  const loadSession = async ({ path, stamp }) => {
+    if (openCache.get(path)?.stamp === stamp) return
+    const stdout = await run(HEAD, ['-c', String(META_READ_BYTES), path])
+    // One caught half written is read again the next time; meanwhile what it said before stands.
+    const session = stdout === null ? null : parseSessionEntry(stdout)
+    if (session) openCache.set(path, { stamp, session })
+  }
+
+  const listSessions = async folders => {
+    const args = [...folders, '-maxdepth', '1', '-type', 'f', '-name', '*.json', '-exec', STAT, '-f', SESSION_STAT, '{}', '+']
+    const { code, stdout } = await execTimed(FIND, args)
+    if (code !== 0 && stdout === '') return null
+
+    return stdout.split('\n').flatMap(line => {
+      const [, seconds, size, path] = SESSION_STAT_LINE.exec(line) ?? []
+
+      return SESSION_FILE.test(path ?? '') ? [{ path, stamp: `${seconds}:${size}` }] : []
+    })
+  }
+
+  // The terminals of Claude Code that are open, as its registry of sessions says: the file of a
+  // closed one is gone, or its process is. Null when there is no registry to go by.
+  const scanOpen = async roots => {
+    try {
+      if (now() > deadline) return openKnown
+      const all = roots.map(root => `${root.replace(/\/+[^/]+\/*$/, '')}/sessions`)
+      const found = await Promise.all(all.map(folder => exists(folder)))
+      const folders = all.filter((_, index) => found[index])
+      const files = folders.length > 0 ? await listSessions(folders) : null
+      if (files === null) return openKnown
+      await mapWithLimit(files, MAX_AGENTS_AT_ONCE, loadSession)
+      const listed = new Set(files.map(file => file.path))
+      for (const path of openCache.keys()) if (!listed.has(path)) openCache.delete(path)
+      const sessions = [...openCache].flatMap(([path, { session }]) =>
+        session && Number(SESSION_FILE.exec(path)[1]) === session.pid ? [session] : [])
+      if (now() > deadline) return openKnown
+      const starts = sessions.length > 0 ? await startsOf(sessions.map(session => session.pid)) : new Map()
+      if (starts === null) return openKnown
+      // A process that took the pid of a closed terminal started at another time.
+      openKnown = sessions
+        .filter(({ pid, procStart }) => starts.has(pid) && (!procStart || starts.get(pid) === procStart.replace(/\s+/g, ' ')))
+        .map(({ pid, sessionId, cwd, status }) => ({ pid, sessionId, cwd, status }))
+        .sort((a, b) => a.pid - b.pid)
+    } catch {
+      // The farmers are an extra: they never fail the reading of the agents.
+    }
+
+    return openKnown
+  }
+
+  return { findRoots, scan, scanMain, scanOpen, readUsage }
 }

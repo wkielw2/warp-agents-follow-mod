@@ -446,19 +446,31 @@ const recentEnded = (sessions, now) =>
     )
     .sort((a, b) => b.agent.endedAt - a.agent.endedAt || compareText(a.agent.id, b.agent.id))
 
-// The main sessions at work, in an order that does not change between reads.
-const workingMains = (mains, sessions, now) => {
+// The main sessions with a farmer, in an order that does not change between reads. With the
+// registry of open sessions, one for each of them: it sleeps unless it is at work. Without it,
+// only the ones whose transcript says they are at work.
+const mainsOnFarm = (mains, sessions, now, open) => {
   const busy = new Set(sessions
     .filter(session => session.agents.some(agent => agent.status === 'running'))
     .map(session => session.sessionId))
+  const isAtWork = main => isMainWorking(main, now, busy.has(main.sessionId))
+  const read = new Map(mains.map(main => [main.sessionId, main]))
+  const listed = open === null
+    ? mains.filter(isAtWork)
+    : open.map(({ pid, sessionId, cwd, status }) => {
+      const main = read.get(sessionId) ?? { isOpen: false, endedTs: null, lastTs: null, action: '' }
+      // What the terminal says of itself goes before what its transcript lets guess.
+      const isWorking = busy.has(sessionId) || status === 'busy' || (status !== 'idle' && isAtWork(main))
 
-  return mains
-    .filter(main => isMainWorking(main, now, busy.has(main.sessionId)))
+      return { ...main, sessionId, cwd, farmerId: `pid-${pid}`, isAsleep: !isWorking }
+    })
+
+  return listed
     .map(main => ({ ...main, isSupervising: busy.has(main.sessionId) }))
     .sort((a, b) => compareText(a.sessionId, b.sessionId))
 }
 
-export const buildView = (records, now, mains = []) => {
+export const buildView = (records, now, mains = [], open = null) => {
   const sessions = sessionsOf(records, now)
   const liveSessions = sessions
     .filter(session => session.lines.length > 0)
@@ -467,7 +479,7 @@ export const buildView = (records, now, mains = []) => {
     )
   const allEnded = recentEnded(sessions, now)
   const endedRows = allEnded.slice(0, MAX_ENDED)
-  const working = workingMains(mains, sessions, now)
+  const working = mainsOnFarm(mains, sessions, now, open)
   const shownIds = new Set([...liveSessions, ...endedRows, ...working].map(one => one.sessionId))
   const projects = projectNames(
     sessions.filter(session => shownIds.has(session.sessionId)),
@@ -652,7 +664,7 @@ export const usageTooltip = (kind, window, now) => {
 export const MAIN_LINGER_MS = 8000
 /** How long an open turn may wait for the model, with no tool running, before it counts as abandoned. */
 export const MAIN_MODEL_IDLE_MS = 300000
-export const MAX_FARMERS = 3
+export const MAX_FARMERS = 4
 const CLOSING_SUBTYPES = new Set(['turn_duration', 'stop_hook_summary'])
 // With these the model goes on by itself; with any other reason it has finished.
 const GOING_ON_REASONS = new Set(['tool_use', 'pause_turn'])
@@ -711,6 +723,24 @@ const unansweredTools = entries => {
   return blocks.filter(block => block.type === 'tool_use' && !answered.has(block.id))
 }
 
+// `ps` refuses the whole list when one pid is out of range.
+const MAX_PID = 99999
+
+/** What an entry of the registry of sessions says of a terminal; only these fields are kept. */
+export const parseSessionEntry = text => {
+  let entry
+  try {
+    entry = JSON.parse(text)
+  } catch {
+    return null
+  }
+  const { pid, sessionId, cwd, status, procStart, kind } = entry ?? {}
+  if (kind !== 'interactive' || !Number.isInteger(pid) || pid <= 0 || pid > MAX_PID
+    || typeof sessionId !== 'string' || !/^[\w-]+$/.test(sessionId)) return null
+
+  return { pid, sessionId, cwd: cleanText(cwd), status, procStart: cleanText(procStart) }
+}
+
 /** What the tail of the transcript of a main session says of its turn. */
 export const parseMainTail = text => {
   const entries = parseLines(text)
@@ -744,13 +774,16 @@ export const isMainWorking = (main, now, hasRunningAgents) => {
   return main.lastTs !== null && now - main.lastTs < limit
 }
 
-/** The sessions with a farmer on the farm: who is already there stays, then whoever
- * has agents running (its transcript is silent meanwhile) and then the most recent ones. */
+/** The sessions with a farmer on the farm, when there are more than looks: whoever is at work,
+ * then who is already there, then who has agents running (its transcript is silent meanwhile)
+ * and then the most recent ones. */
 export const pickMains = (previousIds, mains) => {
   const staying = new Set(previousIds)
+  const stays = main => Number(staying.has(main.farmerId ?? main.sessionId))
 
   return [...mains]
-    .sort((a, b) => Number(staying.has(b.sessionId)) - Number(staying.has(a.sessionId))
+    .sort((a, b) => Number(Boolean(a.isAsleep)) - Number(Boolean(b.isAsleep))
+      || stays(b) - stays(a)
       || Number(Boolean(b.isSupervising)) - Number(Boolean(a.isSupervising))
       || (b.lastTs ?? 0) - (a.lastTs ?? 0) || compareText(a.sessionId, b.sessionId))
     .slice(0, MAX_FARMERS)

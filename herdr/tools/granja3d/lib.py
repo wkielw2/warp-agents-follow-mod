@@ -12,6 +12,11 @@ from mathutils.bvhtree import BVHTree
 
 YAW = math.radians(38)
 ELEVATION = math.radians(20)
+# The house has no roof: it and whoever lies in it are seen straight ahead and from higher up.
+BED_ELEVATION = math.radians(42)
+# Width, in units, of the picture of a sleeper in its bed, and the height of its middle.
+BED_PICTURE = 2.5
+MATTRESS = 0.42
 
 
 def view_vector(yaw=YAW, elevation=ELEVATION):

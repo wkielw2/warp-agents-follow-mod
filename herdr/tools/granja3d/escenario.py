@@ -213,6 +213,73 @@ def caseta(night):
     return items
 
 
+# The four beds of the house, in two rows: the middle of each on the floor.
+BEDS = ((-1.4, 0.85), (1.4, 0.85), (-1.4, -0.8), (1.4, -0.8))
+# Where its door is, on the right wall.
+DOOR = (2.95, -0.8)
+
+
+def casa(night):
+    """The house of the farmers, with no roof: four beds seen from above and a door on the right."""
+    wall, trim, plank, seam = "#e9c58a", "#fbf0da", "#c98f55", "#a8713d"
+    items = [Box((0, 0, 0.04), (5.9, 3.6, 0.08), plank, bevel=0.015)]
+    for index in range(-7, 8):
+        items.append(Box((index * 0.38, 0, 0.083), (0.02, 3.55, 0.008), seam, bevel=0))
+    # The back and left walls stand tall; the front one is low, so nothing inside is hidden.
+    for centre, size in (((0, 1.82, 0.55), (6.1, 0.16, 1.1)), ((-3.0, 0, 0.45), (0.16, 3.8, 0.9)),
+                         ((0, -1.82, 0.14), (6.1, 0.16, 0.28)), ((3.0, 0.65, 0.3), (0.16, 2.3, 0.6)),
+                         ((3.0, -1.6, 0.14), (0.16, 0.4, 0.28))):
+        items.append(Box(centre, size, wall, bevel=0.025))
+        items.append(Box((centre[0], centre[1], centre[2] + size[2] / 2), (size[0] + 0.04, size[1] + 0.04, 0.07), trim, bevel=0.02))
+    pane = "#ffd66b" if night else "#8fc3e8"
+    for x in (-1.4, 1.4):
+        items.append(Box((x, 1.72, 0.72), (0.7, 0.05, 0.42), trim, bevel=0.015))
+        items.append(Box((x, 1.69, 0.72), (0.58, 0.03, 0.32), pane, bevel=0.01, **({"emit": 2.4} if night else {})))
+        items.append(Box((x, 1.66, 0.72), (0.05, 0.02, 0.34), trim, bevel=0.006))
+    for x, y in BEDS:
+        items.append(Box((x, y, 0.2), (2.34, 1.16, 0.2), WOOD_DARK, bevel=0.035))
+        items.append(Box((x + 0.02, y, 0.34), (2.2, 1.04, 0.16), "#f6f1e6", bevel=0.06))
+        items.append(Box((x - 1.19, y, 0.45), (0.12, 1.2, 0.62), WOOD, bevel=0.035))
+        items.append(Box((x + 1.19, y, 0.3), (0.1, 1.2, 0.34), WOOD, bevel=0.03))
+        items.append(Solid(ball((x - 0.76, y, 0.45), (0.3, 0.42, 0.09), "#ffffff"), rough=0.8))
+        items.append(Box((x + 0.48, y, 0.43), (1.2, 1.07, 0.06), "#9db4d6", bevel=0.03))
+    items.append(Box((0, 0.02, 0.095), (0.44, 2.2, 0.02), "#b8463d", bevel=0.01))
+    items.append(Box((0, 1.5, 0.3), (0.42, 0.4, 0.42), WOOD, bevel=0.02))
+    items.append(Solid(ball((0, 1.5, 0.64), (0.14, 0.14, 0.12), "#ffd66b"), rough=0.5, **({"emit": 3.0} if night else {})))
+    return items
+
+
+def house_picture(path, night, width=640):
+    """The house from the camera of the beds. It says, in shares of the picture, where each mattress
+    and the door fall and how wide the picture of a sleeper is: the mod draws them there."""
+    view = lib.view_vector(0.0, lib.BED_ELEVATION)
+    facing = view.to_track_quat("Z", "Y")
+    right, up = facing @ Vector((1, 0, 0)), facing @ Vector((0, 1, 0))
+    items = casa(night)
+    lib.build(items)
+    shadow_catcher(60)
+    left, far, low, high = lib.extent(items, view)
+    span, rise = far - left, high - low
+    pad = 0.98
+    height = round(width * rise / span)
+    scale = span / pad
+    centre = ((left + far) / 2, (low + high) / 2)
+    lib.aim(view, centre[0], centre[1], scale)
+    lib.render(path, width, height)
+    clear_scene()
+    soften_shadow(path)
+
+    def share(point):
+        tall = scale * height / width
+
+        return (round(0.5 + (point.dot(right) - centre[0]) / scale, 3),
+                round(0.5 - (point.dot(up) - centre[1]) / tall, 3))
+
+    spots = [share(Vector((x, y, lib.MATTRESS + 0.12))) for x, y in BEDS]
+    print("casa", "ratio", round(width / height, 3), "beds", spots,
+          "door", share(Vector((DOOR[0] + 0.35, DOOR[1], 0))), "side", round(lib.BED_PICTURE / scale, 3), flush=True)
+
+
 def bale(x, d, z, yaw, seed):
     place = Place(x, d, z, yaw)
     items = [box(place, (0, 0, 0.27), (1.0, 0.62, 0.54), STRAW, bevel=0.13, rough=0.95)]
@@ -603,6 +670,8 @@ def render_all(folder, only=None):
                     # Its pile of earth goes on the side away from the digger: one picture for each way it faces.
                     lib.write_pixels(path("agujero-izq"), lib.read_pixels(path(name))[:, ::-1, :])
                 print("prop", name, suffix, flush=True)
+        if wanted("casa"):
+            house_picture(path("casa"), night)
         if wanted("abrevadero"):
             troughs(path, night)
         if wanted("sombra"):

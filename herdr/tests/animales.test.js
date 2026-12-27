@@ -334,7 +334,8 @@ test('the places of a window are always the same', () => {
 test('the first places are spread over the ground', () => {
   const [a, b] = slotsOf(sceneOf(1280, 793), 'big') ?? []
 
-  assert.ok(Math.abs(a.x - b.x) > 400)
+  // The house takes the left corner, so there is less width to spread over.
+  assert.ok(Math.abs(a.x - b.x) > 250)
 })
 
 test('turning small keeps the feet of every big place', () => {
