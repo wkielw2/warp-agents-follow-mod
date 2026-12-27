@@ -2,6 +2,10 @@
 
 Política de privacidad del mod de Claude Code `agentes-activos`. Se aplica a todas sus versiones publicadas en este repositorio.
 
+Esta política describe solo el plugin de Claude Code. El mod de Herdr de la carpeta `herdr/` es aparte: lee metadatos y el principio y la cola de las transcripciones en memoria, muestra en pantalla un resumen de la acción en curso de cada subagente (herramienta y nombre base del archivo; de un comando, solo el texto fijo «Ejecutando un comando»; sin rutas, comandos, descripciones de comandos, direcciones ni contenido); también salen en pantalla el tipo y la descripción de cada subagente y el nombre de la carpeta del proyecto (con el de la carpeta que la contiene si dos se llaman igual). De la sesión principal en curso salen en pantalla la carpeta del proyecto, el modelo, los tokens y el resumen de la acción. En su ventana de granja lee además el principio y la cola de las transcripciones de las sesiones principales recientes (no solo las de los subagentes), que contienen lo que escribes en Claude Code: de ellas solo conserva en memoria el estado del turno, el modelo, los tokens, la carpeta del proyecto y el mismo resumen de la acción en curso. No guarda ni envía nada, y se documenta en [herdr/README.md](herdr/README.md).
+
+El uso de la suscripción en la granja sale del archivo `~/.claude*/agentes-uso.json` de cada perfil, que el mod solo lee. Lo escribe `herdr/statusline-uso.sh`, y solo si lo configuras como status line: contiene el porcentaje gastado y la hora de reinicio de las ventanas de 5 h y semanal y la hora del dato, con permisos solo para tu usuario. No sale del equipo.
+
 *Privacy policy of the `agentes-activos` Claude Code mod: it reads only what it needs to draw the panel and the tab title, keeps it in memory, and sends nothing anywhere.*
 
 *For reviewers: the only local data read beyond the agent list is the process list from `ps` (once per session, kept in memory, used only to find the session's own terminal path). The only thing written is the tab title, via `tee` to that local terminal. No network, MCP, telemetry or disk writes. See "For directory reviewers" in the README.*
@@ -28,6 +32,8 @@ Política de privacidad del mod de Claude Code `agentes-activos`. Se aplica a to
 ## Conservación
 
 No conserva datos: al cerrar la sesión no queda nada del mod, salvo el título de la pestaña, que vuelve a «Claude Code».
+
+Esto no incluye el mod de Herdr de `herdr/`: si activas su status line, `agentes-uso.json` queda en cada perfil hasta que lo borres.
 
 ## Contacto
 

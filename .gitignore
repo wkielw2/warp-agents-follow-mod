@@ -1,0 +1,5 @@
+# Planes y capturas locales: llevan rutas personales.
+docs/planes/
+# Los genera Herdr en la carpeta del mod.
+herdr/agentes-claude/*.d.ts
+herdr/agentes-claude/jsconfig.json

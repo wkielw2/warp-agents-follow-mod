@@ -1,0 +1,25 @@
+{
+  "place": "none",
+  "title": "Agentes",
+  "focusable": true,
+  "palette": [
+    {
+      "title": "Agentes junto a la terminal",
+      "command": "pane.split",
+      "args": {
+        "direction": "right",
+        "mod": "agentes-claude"
+      },
+      "words": "subagentes claude panel"
+    },
+    {
+      "title": "Agentes de Claude Code",
+      "command": "tab.new",
+      "args": {
+        "mod": "agentes-claude",
+        "name": "Agentes"
+      },
+      "words": "subagentes claude"
+    }
+  ]
+}

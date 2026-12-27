@@ -12,7 +12,11 @@ Mod de Claude Code que muestra los subagentes en ejecución mientras trabajas: u
 - **Barra de estado**: `🤖 N agentes en ejecución` mientras haya alguno activo.
 - **Título de la pestaña** (Warp, iTerm2, Terminal.app…): `🤖 N agentes · nombres`. Al terminar vuelve a «Claude Code».
 
-## For directory reviewers
+## Mod de Herdr (aparte)
+
+La carpeta [`herdr/`](herdr/README.md) contiene un mod para el terminal [Herdr](https://herdr.dev) que muestra los subagentes de todas las sesiones en una pestaña. Es un mod de Herdr, no del plugin: Claude Code no lo carga, el plugin no lo usa y no cambia su comportamiento. Su instalación, lectura de datos y tests están en [herdr/README.md](herdr/README.md).
+
+## For directory reviewers (plugin de Claude Code)
 
 Answers to the two review flags, "Mod can read local data and can also send data out" and "This plugin includes a mod". Everything is in two files: `hooks/register.tsx` and `hooks/agents.ts`.
 
