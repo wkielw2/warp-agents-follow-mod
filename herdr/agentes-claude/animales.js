@@ -349,6 +349,7 @@ const MIN_SCENE_BESIDE_LIST = 600
 export const isListAside = width => width - LIST_WIDTH - 2 * PAGE_MARGIN >= MIN_SCENE_BESIDE_LIST
 
 const SCAN_STEP = 6
+const ROUNDING = 3
 
 // The free spot of the whole ground nearest to the wanted one, or null.
 const anywhere = (scene, wanted, taken) => {
@@ -373,30 +374,32 @@ const placeGarden = scene => {
   const { width, barn, house } = scene
   const wanted = clamp(width * GARDEN.width, GARDEN.minWidth, GARDEN.maxWidth)
   const top = barn.y + barn.height
-  const boxOf = plot => {
-    const height = plot / GARDEN.ratio * (GARDEN.row + 1)
+  const boxOf = (plot, columns) => {
+    const height = plot / GARDEN.ratio * ((4 / columns - 1) * GARDEN.row + 1)
     const y = Math.max(top, Math.min(top + GARDEN.below, house.y - GARDEN.above - height))
 
-    return box(SIDE_MARGIN, y, 2 * plot + GARDEN.gap, height)
+    // With a little to spare, for what rounding each plot adds.
+    return { ...box(SIDE_MARGIN, y, columns * plot + (columns - 1) * GARDEN.gap + ROUNDING, height + ROUNDING), columns }
   }
   const board = { ...house, y: house.y - GARDEN.above, height: house.height + GARDEN.above }
   const taken = [barn, scene.silo, orchardOf(scene), scene.pond, scene.sign, board, troughSpot(scene), ...stationsOf(scene)]
   let garden = null
   for (const share of GARDEN.shrink) {
-    garden = clearOf(scene, boxOf(Math.max(GARDEN.minWidth, wanted * share)), taken)
-    if (garden) break
+    garden ??= clearOf(scene, boxOf(Math.max(GARDEN.minWidth, wanted * share), 2), taken)
   }
-  // Nothing free beside its place: anywhere on the ground, the nearest to it, however small.
+  // Nothing free beside its place: anywhere on the ground, the nearest to it, in one row or one
+  // column if two by two does not fit, however small.
   for (const plot of [wanted, GARDEN.minWidth, GARDEN.smallest]) {
-    garden ??= anywhere(scene, boxOf(plot), taken)
+    for (const columns of [2, 4, 1]) garden ??= anywhere(scene, boxOf(plot, columns), taken)
   }
-  garden ??= boxOf(GARDEN.smallest)
-  const plot = (garden.width - GARDEN.gap) / 2
+  garden ??= boxOf(GARDEN.smallest, 2)
+  const { columns } = garden
+  const plot = (garden.width - ROUNDING - (columns - 1) * GARDEN.gap) / columns
   const height = plot / GARDEN.ratio
-  const plots = [0, 1, 2, 3].map(index => box(garden.x + (index % 2) * (plot + GARDEN.gap),
-    garden.y + Math.floor(index / 2) * height * GARDEN.row, plot, height))
+  const plots = [0, 1, 2, 3].map(index => box(garden.x + (index % columns) * (plot + GARDEN.gap),
+    garden.y + Math.floor(index / columns) * height * GARDEN.row, plot, height))
 
-  return { garden, plots }
+  return { garden: box(garden.x, garden.y, garden.width, garden.height), plots }
 }
 
 const gardens = new Map()
@@ -528,7 +531,7 @@ const candidatesOf = (scene, cell, taken) => {
   const { left, right, top, bottom } = boundsOf(scene, cell)
   // In a narrow scene the stations would leave no room to rest: there they only decorate.
   const stations = scene.width > NARROW_SCENE ? stationsOf(scene) : []
-  const blocked = [scene.barn, scene.silo, scene.tree, scene.pond, scene.sign, scene.house, scene.garden, ...stations, ...taken]
+  const blocked = [scene.barn, scene.silo, scene.tree, scene.pond, scene.sign, scene.house, ...stations, ...taken]
   const found = []
   const step = gridStep(right - left, bottom - top)
   for (let y = top; y <= bottom; y += step.y) {
@@ -611,6 +614,15 @@ const CACHED_SCENES = 8
 const candidatesFor = (scene, habitat, cell) =>
   habitat === 'agua' ? waterCandidates(scene, cell) : candidatesOf(scene, cell, [])
 
+// Nobody rests on the garden while there is another place: its ones go last, after the `kept`
+// first ones, which are the big places seen by the small animals.
+const gardenLast = (scene, places, kept) => {
+  const rest = places.slice(kept)
+  const onGarden = place => overlaps(place, scene.garden)
+
+  return [...places.slice(0, kept), ...rest.filter(place => !onGarden(place)), ...rest.filter(onGarden)]
+}
+
 // Kept one by one: if Herdr interrupts a render, the next one starts from what was already done.
 const placesOf = (cache, scene, size, habitat) => {
   const key = `${size}/${habitat}`
@@ -618,9 +630,9 @@ const placesOf = (cache, scene, size, habitat) => {
     const taken = size === 'small' ? placesOf(cache, scene, 'big', habitat).map(shrunk) : []
     // In a narrow scene, as the stations, the second easel leaves no room to rest.
     const easel = scene.width > NARROW_SCENE ? propsOf(scene, CELLS.big, 'caballete').slice(1) : []
-    const added = habitat === 'agua' ? [] : [orchardOf(scene), troughSpot(scene), scene.house, scene.garden, ...easel]
+    const added = habitat === 'agua' ? [] : [orchardOf(scene), troughSpot(scene), scene.house, ...easel]
     const places = fill(candidatesFor(scene, habitat, CELLS[size]), taken, added)
-    cache.set(key, places.map(withDepth(scene, CELLS[size])))
+    cache.set(key, gardenLast(scene, places, taken.length).map(withDepth(scene, CELLS[size])))
   }
 
   return cache.get(key)

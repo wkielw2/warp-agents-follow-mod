@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { parseMainTail } from '../agentes-claude/model.js'
-import { GARDEN, LIST_WIDTH, bedOf, doorOf, barnDoor, orchardOf, sceneOf, standOf, stationsOf, troughSpot, wayToBarn, wayToBed }
+import { CELLS, GARDEN, LIST_WIDTH, bedOf, doorOf, barnDoor, farmLayout, orchardOf, sceneOf, slotsOf, standOf, stationsOf, troughSpot, wayToBarn, wayToBed }
   from '../agentes-claude/animales.js'
 import { callOf, farmWindow, idOf, nodesOf, recordsOf } from './stubs/farm.js'
 
@@ -360,4 +360,90 @@ test('in a small window the garden does not cover the trough, the board or the h
 
 test('in a low window the way to the barn does not cross the house', () => {
   assert.deepEqual(throughHouse(sceneFor(460, 400)), [])
+})
+
+const overlapping = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+
+// Sizes where the two by two garden used to stand on the hay, the flowers or the trough.
+test('where two by two does not fit, the garden takes another shape before covering anything', () => {
+  for (const [width, height] of [[480, 530], [520, 330], [880, 620], [960, 410], [960, 700], [840, 860]]) {
+    const scene = sceneOf(width, 841, height)
+    const things = [scene.barn, scene.silo, scene.pond, scene.sign, scene.house, troughSpot(scene), ...stationsOf(scene)]
+
+    assert.ok(!scene.plots.some(plot => things.some(thing => overlapping(plot, thing))), `${width}x${height}`)
+  }
+})
+
+test('the garden takes no resting place away, and its ones are given out last', () => {
+  for (const [width, height] of [[900, 760], [980, 760], [1140, 840]]) {
+    const { size, slots, scene } = farmLayout(10, { tierra: 7, agua: 3 }, width, 841, height - 200)
+    const onGarden = slots.tierra.map(place => overlapping({ ...place, ...CELLS[size] }, scene.garden))
+
+    assert.equal(size, 'big', `${width}x${height}`)
+    assert.ok(onGarden.indexOf(true) === -1 || onGarden.slice(onGarden.indexOf(true)).every(Boolean), `${width}x${height}`)
+  }
+})
+
+test('who takes over the look of a leaving farmer finds its own plot, not the one of who goes', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW })
+  const { app } = farmWindow()
+  const mains = [1, 2, 3, 4].map(number => ({
+    ...parseMainTail(lines([prompt(), ...calls(ids(30, `s${number}-`))])), sessionId: `s${number}`, cwd: '/demo/proyecto-demo',
+  }))
+  const open = mains.map((one, index) => session('busy', { sessionId: one.sessionId, pid: 100 + index }))
+  app.applyReading({ records: [], unreadable: 0, mains, open })
+  advance(t, app, 500)
+  assert.deepEqual(stagesOf(app), [4, 4, 4, 4])
+
+  // The fourth closes and a fifth opens in the same reading, with nothing done yet.
+  const fifth = { ...parseMainTail(lines([prompt()])), sessionId: 's5', cwd: '/demo/proyecto-demo' }
+  app.applyReading({ records: [], unreadable: 0, mains: [...mains.slice(0, 3), fifth],
+    open: [...open.slice(0, 3), session('busy', { sessionId: 's5', pid: 200 })] })
+  advance(t, app, 200)
+
+  assert.equal(stagesOf(app).filter(stage => stage === 4).length, 3)
+})
+
+test('the places only the small animals have also leave the garden for last', () => {
+  const scene = sceneOf(900, 841, 560)
+  const onGarden = slotsOf(scene, 'small').map(place => overlapping({ ...place, ...CELLS.small }, scene.garden))
+  const kept = slotsOf(scene, 'big').length
+  const added = onGarden.slice(kept)
+
+  // Big places on the garden and both kinds after them are there, so the order says something.
+  assert.ok(onGarden.slice(0, kept).includes(true) && added.includes(true) && added.includes(false), `${onGarden}`)
+  assert.deepEqual(added, [...added].sort((a, b) => a - b))
+})
+
+for (const [shape, width, columns, rows] of [['one row', 460, 4, 1], ['one column', 640, 1, 4]]) {
+  test(`a garden in ${shape} has its four plots alike, apart and inside it`, () => {
+    const scene = sceneOf(width, 841, 300)
+    const { garden, plots } = scene
+    const distinct = name => new Set(plots.map(plot => plot[name])).size
+
+    assert.deepEqual([distinct('x'), distinct('y'), distinct('width'), distinct('height')], [columns, rows, 1, 1])
+    assert.ok(plots.every((plot, index) => plots.slice(index + 1).every(other => !overlapping(plot, other))))
+    assert.ok(plots.every(plot => plot.x >= garden.x && plot.y >= garden.y
+      && plot.x + plot.width <= garden.x + garden.width && plot.y + plot.height <= garden.y + garden.height))
+    assert.ok(garden.x >= 0 && garden.y >= 0 && garden.x + garden.width <= scene.width && garden.y + garden.height <= scene.height)
+    assert.deepEqual(covered(scene), [])
+  })
+}
+
+test('the plot shared during a relay shows the crop of who stays, not the one of who goes', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW })
+  const { app } = farmWindow()
+  const mainOf = (number, actions) => ({
+    ...parseMainTail(lines([prompt(), ...calls(ids(actions, `s${number}-`))])), sessionId: `s${number}`, cwd: '/demo/proyecto-demo',
+  })
+  const mains = [1, 2, 3, 4].map(number => mainOf(number, 30))
+  const open = [1, 2, 3, 4, 5].map(number => session('busy', { sessionId: `s${number}`, pid: 100 + number }))
+  app.applyReading({ records: [], unreadable: 0, mains, open: open.slice(0, 4) })
+  advance(t, app, 500)
+
+  app.applyReading({ records: [], unreadable: 0, mains: [...mains.slice(0, 3), mainOf(5, 5)],
+    open: [...open.slice(0, 3), open[4]] })
+  advance(t, app, 200)
+
+  assert.deepEqual(stagesOf(app), [4, 4, 4, 2])
 })

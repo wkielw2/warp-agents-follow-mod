@@ -1656,7 +1656,9 @@ export default class ClaudeAgents extends View {
     const drawing = farmScene(scene, {
       scenery, animals, overlays, signs: [...bones, ...signs], isGateOpen, copies, posts, holes, total,
       painting, piles, usageView: { usage, now, ...this.appleState(usage) },
-      stages: Object.fromEntries(farmers.map(({ plot, stage }) => [plot, stage])),
+      // Whoever is leaving may share its plot with who took over its look: the one staying paints it.
+      stages: Object.fromEntries([...farmers].sort((a, b) => Number(b.isLeaving) - Number(a.isLeaving))
+        .map(({ plot, stage }) => [plot, stage])),
     });
     // Set at the very end: a render that Herdr cuts must not leave the animation stopped.
     const isStill = this.isPaused || this.hasFailed;
@@ -1955,7 +1957,7 @@ export default class ClaudeAgents extends View {
       frame: 0,
     };
 
-    return { agent: farmer, context, isMoving: !isStill, plot: number, stage };
+    return { agent: farmer, context, isMoving: !isStill, plot: number, stage, isLeaving };
   }
 
   farmTitle(palette) {
